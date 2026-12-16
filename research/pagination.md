@@ -135,3 +135,25 @@ cookie: <FB_COOKIE>
 - 真实抓包文件在开发机的 `tmp/pagination/captures/`（未提交）：`search-posts.json`、`profile-genshin.json`、`comments-pagination.json`、`edge-final.json` 等，包含脱敏后的请求头与完整响应体。
 - 合成回归测试：`node --test test/fbproxy.test.mjs`（fixtures 在 `test/fb-fixtures.mjs`）。
 - 仍需后续验证：带“View N replies”的帖子上的回复展开 query；群组主页翻页接入；`doc_id`/GK 变化后的自动发现（目前通过环境变量 `FB_SEARCH_DOC_ID` / `FB_PROFILE_DOC_ID` / `FB_COMMENTS_DOC_ID` 覆盖或更新常量）。
+
+## 11. 线上验收（2026-12-16 晚，最终）
+
+重新登录并更新 `FB_COOKIE` 后，运行 `npm run verify:live`（顺序请求、约 1.6s 间隔）对生产 Worker `https://facebook.ailian.kdns.fr` 验收，全部通过：
+
+```text
+PASS health — cookieConfigured=true
+PASS search initial — posts=5 cursor=true
+PASS search page 2 (GraphQL) — posts=6 next=true
+PASS search fragment — HTTP 200 next=true
+PASS profile initial — posts=1 cursor=true
+PASS profile page 2 (GraphQL) — posts=3 next=true
+PASS post initial — comments=5 commentsCursor=true
+PASS comments page 2 (GraphQL) — comments=10 next=true
+PASS comments fragment — HTTP 200 next=true
+RESULT ALL PASS
+```
+
+- 生产环境 Cloudflare Worker 直接请求 Facebook GraphQL 成功；Cache API 短 token 在“首屏 → 下一页”的跨请求中生效。
+- 线上 Worker Version：`1e671d7f-2a11-4276-a7ea-995fff97d101`（自定义域名 `facebook.ailian.kdns.fr`）。
+- 复跑命令：`npm run verify:live`（退出码 0=全部通过，2=Cookie 失效，1=其他失败）。
+
