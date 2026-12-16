@@ -138,6 +138,16 @@ npx wrangler deploy
 - 媒体请求同样会经过中继（用于 fbcdn），请确保中继支持二进制与 Range 头透传。
 - **更新 Cookie**：重新执行 `wrangler secret put FB_COOKIE` 即可，无需重新部署代码（Worker 下次请求生效）。
 
+线上验收（顺序请求、间隔约 1.6s，避免触发风控）：
+
+```bash
+npm run verify:live                 # 默认验证 https://facebook.ailian.kdns.fr
+VERIFY_BASE=http://localhost:8788 VERIFY_PROXY_DISABLE=1 npm run verify:live
+```
+
+脚本会依次验证 /health、搜索第 2 页 + 片段、主页第 2 页、评论第 2 页 + 片段。退出码：0 全部通过；2 表示 FB_COOKIE 缺失或失效（需要更新 secret）；1 其他失败。
+
+
 ---
 
 ## 6. 路由一览

@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "deploy": "wrangler deploy",
+    "verify:live": "node scripts/verify-live.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
