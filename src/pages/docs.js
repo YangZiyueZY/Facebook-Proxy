@@ -95,8 +95,8 @@ export function renderDocsPage(options = {}) {
     L("以下示例使用 ", "Examples below use ") + "<code>" + baseUrl + "</code>" +
     L("，请替换为你的 Worker 地址。", "; replace it with your Worker origin.");
   const authText = L(
-    "所有上游请求使用 Worker 环境变量 FB_COOKIE（浏览器 Cookie 整串）。Cookie 不会出现在任何页面、JSON 响应或日志中。缺失或失效时，需要登录的请求返回 401 AUTH_REQUIRED。",
-    "Upstream requests use the Worker environment variable FB_COOKIE (the full browser cookie string). The cookie never appears in any page, JSON response or log. When it is missing or expired, authenticated requests return 401 AUTH_REQUIRED."
+    "所有上游请求使用 Worker 环境变量 FB_COOKIE（浏览器 Cookie 整串）。Cookie 不会出现在任何页面、JSON 响应或日志中。缺失或失效时，需要登录的请求返回 401 AUTH_REQUIRED。翻译接口（/api/translate）不需要 FB_COOKIE。",
+    "Upstream requests use the Worker environment variable FB_COOKIE (the full browser cookie string). The cookie never appears in any page, JSON response or log. When it is missing or expired, authenticated requests return 401 AUTH_REQUIRED. The translation endpoint (/api/translate) does not require FB_COOKIE."
   );
 
   /* ---------- 概览 ---------- */
@@ -116,6 +116,8 @@ export function renderDocsPage(options = {}) {
     ["GET /api/post/comments?cursor=<token>", L("评论分页 JSON（也支持 ?url=<fb> 取首批评论）；data 为 { comments, cursor }", "Comment pagination JSON (also supports ?url=<fb> for the first batch); data is { comments, cursor }")],
     ["GET /api/profile/<handle>[&cursor=<token>]", L("主页 JSON（data 为 Profile；cursor 加载下一页时间线）", "Profile JSON (data is a Profile; cursor loads the next timeline page)")],
     ["GET /api/search?q=&tab=[&cursor=<token>]", L("搜索 JSON（data 为 SearchPage；cursor 加载下一页）", "Search JSON (data is a SearchPage; cursor loads the next page)")],
+    ["POST /api/translate", L("文本翻译（搜狗）；JSON body { text, to, from }，默认 to=zh-CHS、from=auto；无需 FB_COOKIE", "Text translation (Sogou); JSON body { text, to, from }, defaults to=zh-CHS, from=auto; no FB_COOKIE required")],
+    ["GET /api/translate?text=&to=&from=", L("翻译调试接口（GET 查询参数；文本放 query 受 URL 长度限制）", "Translation debug endpoint (GET query params; text in the query is limited by URL length)")],
     ["GET /media/<base64url>", L("fbcdn 媒体代理（仅 *.fbcdn.net，透传 Range；非 JSON）", "fbcdn media proxy (only *.fbcdn.net, passes Range through; not JSON)")],
     ["GET /health", L("健康检查 JSON（不包含 Cookie 内容）", "Health check JSON (never includes cookie values)")],
     ["OPTIONS /api/*", L("CORS 预检；API 响应带 Access-Control-Allow-Origin: *", "CORS preflight; API responses carry Access-Control-Allow-Origin: *")],
@@ -443,12 +445,12 @@ export function renderDocsPage(options = {}) {
 
   /* ---------- 错误码 ---------- */
   const errorRows = [
-    ["400", "BAD_REQUEST", L("参数缺失或无效（非 Facebook 链接、无效 handle、不在白名单的媒体地址、无效/过期或与查询不匹配的翻页 token 等）。", "Missing or invalid parameter (non-Facebook link, invalid handle, non-whitelisted media URL, invalid/expired or mismatched pagination token, etc.).")],
+    ["400", "BAD_REQUEST", L("参数缺失或无效（非 Facebook 链接、无效 handle、不在白名单的媒体地址、无效/过期或与查询不匹配的翻页 token、翻译文本缺失/过长/目标语言不支持等）。", "Missing or invalid parameter (non-Facebook link, invalid handle, non-whitelisted media URL, invalid/expired or mismatched pagination token, missing/too-long translation text, unsupported target language, etc.).")],
     ["401", "AUTH_REQUIRED", L("FB_COOKIE 缺失或已失效（authRequired 为 true）。配置后重试。", "FB_COOKIE is missing or expired (authRequired is true). Configure it and retry.")],
     ["404", "NOT_FOUND", L("帖子、主页或分享短码不存在、不可见或无法解析。", "Post, profile or share code does not exist, is not visible, or could not be parsed.")],
-    ["405", "METHOD_NOT_ALLOWED", L("该路径不支持此 HTTP 方法（页面与 /api 仅支持 GET，/api 额外支持 OPTIONS）。", "HTTP method not supported (pages and /api use GET; /api also allows OPTIONS).")],
+    ["405", "METHOD_NOT_ALLOWED", L("该路径不支持此 HTTP 方法（页面与 /api 仅支持 GET，/api 额外支持 OPTIONS；/api/translate 另支持 POST）。", "HTTP method not supported (pages and /api use GET; /api also allows OPTIONS; /api/translate also supports POST).")],
     ["429", "RATE_LIMITED", L("请求 Facebook 过于频繁，请稍后重试。", "Too many requests to Facebook; retry later.")],
-    ["502", "UPSTREAM_ERROR", L("上游返回异常或页面无法解析。", "Upstream returned an unexpected response or the page could not be parsed.")],
+    ["502", "UPSTREAM_ERROR", L("上游返回异常、页面无法解析，或搜狗翻译服务失败。", "Upstream returned an unexpected response, the page could not be parsed, or the Sogou translation service failed.")],
     ["504", "UPSTREAM_TIMEOUT", L("上游超时或网络不可达。", "Upstream timed out or is unreachable.")],
     ["500", "INTERNAL_ERROR", L("Worker 内部未预期错误。", "Unexpected internal Worker error.")],
   ];
@@ -556,6 +558,59 @@ export function renderDocsPage(options = {}) {
     escapeHtml(L("fragment=1 只返回列表/评论 HTML 片段，不包含 <html>/<head>/<body> 等页面框架；请由页面内联 JS 或 XHR/fetch 使用。无 JS 回退请使用不带 fragment 的完整页面链接。", "fragment=1 returns only list/comment HTML fragments without the <html>/<head>/<body> page frame; use it from the page's inline JavaScript or XHR/fetch. For the no-JavaScript fallback use the full-page link without fragment.")) +
     "</p>";
 
+  /* ---------- 翻译（搜狗） ---------- */
+  const translateFields = [
+    ["translation", "string", L("译文纯文本（保留换行）。", "Translated plain text (newlines preserved).")],
+    ["from", "string", L("检测/归一化后的源语言代码。", "Detected or normalized source language code.")],
+    ["to", "string", L("实际使用的目标语言代码。", "Target language code actually used.")],
+    ["same", "boolean", L("译文与原文相同或原文已是目标语言时为 true。", "True when the translation equals the original or the text is already in the target language.")],
+    ["engine", "string", L("可选；当前实现附带 \"sogou\"。", "Optional; the current implementation includes \"sogou\".")],
+  ];
+  const translateHtml =
+    '<p class="section-desc">' +
+    escapeHtml(L(
+      "帖子页的机器翻译由搜狗翻译提供：POST /api/translate 把文本翻译为目标语言，默认目标为简体中文（zh-CHS）；接口不需要 FB_COOKIE。",
+      "Machine translation on the post page is provided by Sogou Translate: POST /api/translate translates text into the target language, defaulting to Simplified Chinese (zh-CHS); the endpoint does not require FB_COOKIE."
+    )) +
+    "</p>" +
+    "<h3>" + L("参数", "Parameters") + "</h3>" +
+    paramsList([
+      { name: "text", required: true, desc: L("要翻译的文本；不能为空，最长 20000 字符，否则返回 400 BAD_REQUEST。", "Text to translate; must be non-empty and at most 20000 characters, otherwise 400 BAD_REQUEST.") },
+      { name: "to", desc: L("目标语言代码，默认 zh-CHS。支持 zh-CHS、en、ja、ko、fr、de、ru、es；不支持 zh-CHT。常见别名（zh、zh-CN、en-US 等）会归一化；不支持的代码返回 400 BAD_REQUEST。", "Target language code, default zh-CHS. Supports zh-CHS, en, ja, ko, fr, de, ru, es; zh-CHT is not supported. Common aliases (zh, zh-CN, en-US, etc.) are normalized; unsupported codes return 400 BAD_REQUEST.") },
+      { name: "from", desc: L("源语言提示，默认 auto（自动检测）；无法识别的值按 auto 处理。", "Source language hint, default auto (auto-detect); unrecognized values fall back to auto.") },
+    ], lang) +
+    '<p class="docs-note">' +
+    escapeHtml(L("POST 必须带 Content-Type: application/json，请求体为 JSON 对象（如 {\"text\":\"Hello\",\"to\":\"zh-CHS\",\"from\":\"auto\"}）；GET /api/translate?text=&to=&from= 仅用于调试，文本放在 query 中会受 URL 长度限制。", "POST requires Content-Type: application/json and a JSON object body (e.g. {\"text\":\"Hello\",\"to\":\"zh-CHS\",\"from\":\"auto\"}); GET /api/translate?text=&to=&from= is for debugging only, and text in the query string is limited by URL length.")) +
+    "</p>" +
+    "<h3>" + L("请求示例", "Examples") + "</h3>" +
+    codeBlock(
+      "curl -X POST '" + base + "/api/translate' \\\n" +
+      "  -H 'content-type: application/json' \\\n" +
+      "  -d '{\"text\":\"Hello world\",\"to\":\"zh-CHS\",\"from\":\"auto\"}'\n" +
+      '# => { "ok": true, "data": { "translation": "你好，世界", "from": "en", "to": "zh-CHS", "same": false, "engine": "sogou" } }\n\n' +
+      "# " + L("GET 调试（文本放 query，受 URL 长度限制）", "GET debug (text in query, limited by URL length)") + "\n" +
+      "curl '" + base + "/api/translate?text=Hello%20world&to=ja'"
+    ) +
+    "<h3>" + L("响应字段（data）", "Response fields (data)") + "</h3>" +
+    fieldTable(lang, translateFields) +
+    "<h3>" + L("错误", "Errors") + "</h3>" +
+    '<ul class="docs-params">' +
+    "<li>" + escapeHtml(L("400 BAD_REQUEST：text 缺失/空白、超过 20000 字符、to 不支持、请求体不是 JSON 或 POST 缺少 application/json。", "400 BAD_REQUEST: missing/blank text, more than 20000 characters, unsupported to, non-JSON body, or POST without application/json.")) + "</li>" +
+    "<li>" + escapeHtml(L("502 UPSTREAM_ERROR：搜狗翻译不可用、会话初始化失败或响应无法解析。", "502 UPSTREAM_ERROR: Sogou Translate unavailable, session initialization failed, or the response could not be parsed.")) + "</li>" +
+    "<li>" + escapeHtml(L("其余错误沿用统一错误信封；翻译接口不需要 FB_COOKIE，也不会返回 Cookie 内容。", "Other errors use the standard error envelope; the translation endpoint requires no FB_COOKIE and never returns cookie values.")) + "</li>" +
+    "</ul>" +
+    "<h3>" + L("帖子页翻译 UI", "Post page translation UI") + "</h3>" +
+    '<ul class="docs-params">' +
+    "<li>" + escapeHtml(L("帖子详情页加载后自动翻译主帖与引用/转发帖正文到当前目标语言（默认 zh-CHS）；原文始终保留，译文显示在原文下方并标注“搜狗翻译”，支持隐藏/显示与失败重试。", "After a post detail page loads, the main post and any quoted/shared post text are automatically translated into the current target language (default zh-CHS). The original text stays visible; translations appear below it with a “Sogou Translate” label and support hide/show and retry on failure.")) + "</li>" +
+    "<li>" + escapeHtml(L("目标语言选择（8 种）位于主帖正文下方；切换后会重新翻译本页已翻译内容（主帖、引用帖以及已请求过的评论译文）。选择保存在浏览器 localStorage 的 fbp_translate_to 键，无效值回退 zh-CHS。", "A target language selector (8 languages) sits below the main post text; changing it re-translates everything already translated on the page (main post, quoted post and any requested comment translations). The choice is stored in browser localStorage under fbp_translate_to; invalid values fall back to zh-CHS.")) + "</li>" +
+    "<li>" + escapeHtml(L("评论区每条评论（含回复）都有“翻译”按钮，点击后才请求译文，不会自动翻译全部评论；译文可隐藏/显示。", "Every comment (including replies) has a “Translate” button; translation is requested only on click and comments are never auto-translated; translations can be hidden/shown.")) + "</li>" +
+    "<li>" + escapeHtml(L("目标为 zh-CHS 且原文明显以中文为主（CJK 字符占非空白字符 50% 以上）时不自动请求，仍可用“翻译”按钮手动触发；浏览器按相同 text+to 缓存结果，避免重复请求。", "When the target is zh-CHS and the source is clearly mostly Chinese (CJK characters make up at least 50% of non-whitespace characters), auto-translation is skipped but the “Translate” button still works. The browser caches results per identical text+to to avoid duplicate requests.")) + "</li>" +
+    "<li>" + escapeHtml(L("译文以纯文本插入并保留换行，不执行 HTML；接口或网络失败只在翻译区域提示并可重试，不会插入错误页 HTML，也不影响原文。", "Translations are inserted as plain text with newlines preserved and never execute HTML. API or network failures only show a retryable message in the translation area; error-page HTML is never inserted and the original text is unaffected.")) + "</li>" +
+    "</ul>" +
+    '<p class="docs-note">' +
+    escapeHtml(L("限制：仅翻译文本（图片、视频、外链卡不翻译）；仅支持上述 8 种目标语言（不支持 zh-CHT）；机器翻译仅供参考；Worker 可能缓存相同文本的翻译结果以减少上游请求；超过 20000 字符的正文自动翻译会失败并显示重试。", "Limitations: text only (images, video and link cards are not translated); only the 8 target languages above (no zh-CHT); machine translation is for reference only; the Worker may cache translations of identical text to reduce upstream requests; post text longer than 20000 characters fails auto-translation with a retry option.")) +
+    "</p>";
+
   const body =
     '<div class="page-top"><a class="back-link" href="/">' + icon("arrowLeft") + escapeHtml(t(lang, "nav.home")) + "</a></div>" +
     '<div class="card card--pad">' +
@@ -573,6 +628,7 @@ export function renderDocsPage(options = {}) {
     section(L("主页 / Profiles", "Profiles"), profileHtml) +
     section(L("搜索 / Search", "Search"), searchHtml) +
     section(L("翻页（Pagination）", "Pagination"), paginationHtml) +
+    section(L("翻译 / Translation", "Translation"), translateHtml) +
     section(L("媒体 / Media", "Media"), mediaHtml) +
     section(L("错误响应", "Errors"), errorsHtml) +
     section(L("设置、缓存与限制", "Settings, caching & limits"), settingsHtml);

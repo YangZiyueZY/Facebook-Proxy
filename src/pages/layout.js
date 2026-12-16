@@ -353,6 +353,32 @@ body.lb-open{overflow:hidden}
 .load-more svg{width:15px;height:15px;fill:currentColor;opacity:.7}
 .load-more-error{margin:0;text-align:center;font-size:12.5px;line-height:1.5;color:var(--danger)}
 .search-more{margin-top:12px;display:flex;flex-direction:column;gap:12px}
+/* ---------- translation (Sogou) ---------- */
+.tr-bar{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;margin-top:10px;font-size:12.5px;color:var(--fg-muted)}
+.tr-bar-label{font-weight:600;color:var(--fg-muted)}
+.tr-select{height:30px;padding:0 8px;border-radius:8px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg);font:inherit;font-size:12.5px;cursor:pointer;max-width:100%}
+.tr-select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.tr-bar-provider{font-size:11.5px;font-weight:600;color:var(--fg-faint);white-space:nowrap}
+.tr-panel{margin-top:8px;padding:10px 12px;border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:10px;background:var(--surface-2)}
+.tr-panel-head{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap}
+.tr-provider{font-size:11.5px;font-weight:650;letter-spacing:.02em;color:var(--accent);white-space:nowrap}
+.tr-actions{display:inline-flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tr-text{margin:6px 0 0;font-size:15.5px;line-height:1.6;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;color:var(--fg)}
+.tr-status{margin:5px 0 0;font-size:12.5px;line-height:1.5;color:var(--fg-muted)}
+.tr-note{margin:5px 0 0;font-size:11.5px;line-height:1.5;color:var(--fg-faint)}
+.tr-error{margin:5px 0 0;display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12.5px;line-height:1.5;color:var(--danger)}
+.tr-link{display:inline-flex;align-items:center;padding:0;border:0;background:none;color:var(--accent);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.tr-link:hover{text-decoration:underline}
+.tr-link[disabled]{opacity:.6;cursor:progress}
+.quoted .tr-panel{padding:8px 10px;border-radius:9px}
+.quoted .tr-text{font-size:14px;line-height:1.55}
+.comment-tr{margin-top:6px}
+.tr-comment-btn{display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--fg-muted);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.tr-comment-btn:hover{border-color:var(--accent-border);color:var(--accent);background:var(--accent-soft)}
+.tr-comment-btn[disabled]{opacity:.6;cursor:progress}
+.tr-panel--comment{margin-top:6px;padding:8px 10px;border-radius:9px;border-left-width:2px}
+.tr-panel--comment .tr-text{font-size:13.5px;line-height:1.55;margin-top:4px}
+.tr-panel--comment .tr-status,.tr-panel--comment .tr-error{font-size:12px}
 /* ---------- error ---------- */
 .error-page{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;min-height:44vh;padding:36px 6px}
 .error-code{margin:0;font-size:clamp(56px,16vw,88px);font-weight:750;letter-spacing:-.045em;line-height:1;color:var(--fg);font-variant-numeric:tabular-nums}
@@ -404,6 +430,7 @@ body.lb-open{overflow:hidden}
   .docs-table th,.docs-table td{padding:8px 7px}
   .docs-code{font-size:11.5px;white-space:pre-wrap;overflow-wrap:anywhere}
   .photo-grid{grid-template-columns:repeat(3,1fr)}
+  .tr-select{font-size:16px;height:34px}
 }
 @media (max-width:640px){
   .header-inner{flex-wrap:wrap;padding:8px 12px;row-gap:8px}
@@ -601,6 +628,18 @@ export function safeInternalHref(value) {
   const href = safeHref(value);
   return href.charAt(0) === "/" ? href : "";
 }
+
+/** 翻译目标语言（与后端 /api/translate 支持代码一致；首个 zh-CHS 为默认；不支持 zh-CHT）。 */
+export const TRANSLATE_LANGS = [
+  { code: "zh-CHS", label: "简体中文" },
+  { code: "en", label: "English" },
+  { code: "ja", label: "日本語" },
+  { code: "ko", label: "한국어" },
+  { code: "fr", label: "Français" },
+  { code: "de", label: "Deutsch" },
+  { code: "ru", label: "Русский" },
+  { code: "es", label: "Español" },
+];
 
 /** 搜索分类归一化：top / posts / people / pages / groups / videos。 */
 export const SEARCH_TABS = ["top", "posts", "people", "pages", "groups", "videos"];

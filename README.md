@@ -2,7 +2,7 @@
 
 **线上地址：[https://facebook.ailian.kdns.fr](https://facebook.ailian.kdns.fr)**（Worker `facebook-proxy` 已部署；`FB_COOKIE` 已写入 Worker secret）
 
-把 Cloudflare Worker 变成轻量的 Facebook 阅读器：**帖子详情（正文、多图/视频、外链预览、互动统计、评论加载更多）、主页时间线（用户/公共主页可加载更多）、六类搜索（均可加载更多）、媒体代理与 JSON API**。
+把 Cloudflare Worker 变成轻量的 Facebook 阅读器：**帖子详情（正文、多图/视频、外链预览、互动统计、评论加载更多）、帖子/评论翻译（搜狗网页翻译，默认简体中文）、主页时间线（用户/公共主页可加载更多）、六类搜索（均可加载更多）、媒体代理与 JSON API**。
 纯 ESM JavaScript、无构建步骤、无运行时依赖，全部页面服务端渲染，自带中英双语与深浅色主题。仅只读访问，不发布、不点赞、不评论、不写入任何 Facebook 数据。
 
 > 自定义域名配置在 `wrangler.toml`：`facebook.ailian.kdns.fr`；备用地址为 `https://facebook-proxy.anxueshan2022.workers.dev`。
@@ -19,6 +19,7 @@
 | 外链预览 / 引用转发 | 视帖子 | 外链标题、描述、缩略图；`attached_story` 等字段存在时解析一层引用 | 同上 |
 | 主页（用户 / 公共主页 / 群组） | 公开主页不需要 | 头像/封面/简介/分类/粉丝文本、时间线帖子（用户/公共主页支持加载更多）、照片墙（最多 12 张） | 主页页内嵌 JSON + `ProfileCometTimelineFeedRefetchQuery` |
 | 搜索（综合/帖子/用户/主页/群组/视频） | **必须** | 六个 tab 均支持「加载更多」（真实 GraphQL 翻页，游标为不透明 token） | 搜索页内嵌 `serpResponse` + `SearchCometResultsPaginatedResultsQuery` |
+| 帖子/评论翻译（搜狗） | 不需要 | 帖子详情页自动翻译主帖与引用帖，评论按需翻译；默认简体中文（zh-CHS），可选 en/ja/ko/fr/de/ru/es；结果缓存 24h | 搜狗网页翻译 API（非官方，逆向） |
 | 图片 / 视频 / 头像代理 | 不需要 | 白名单 `*.fbcdn.net`，视频透传 Range（可拖动进度条） | CDN 直连 |
 | JSON API + CORS | 同上 | 统一信封，支持 OPTIONS 预检 | 同数据层 |
 | 界面语言（中 / English） | 不需要 | Cookie `fbp_lang`，`/settings` 写入 | 页面设置 |
@@ -44,9 +45,11 @@ Cloudflare Worker（src/index.js）
   ├─ /post/comments?cursor=..  评论翻页 HTML 片段（供前端追加）
   ├─ /media/<base64url>        fbcdn 媒体代理（仅 *.fbcdn.net；Cache API + Range）
   ├─ /api/{post,p,profile,search,post/comments}  JSON（CORS *；cursor=<token> 翻页）
+  ├─ /api/translate           搜狗翻译代理（GET/POST；默认目标 zh-CHS）
   ├─ /docs、/settings、/health、/robots.txt、/favicon.ico
   │
   ├─ src/fbclient.js           抓取（浏览器导航头 + Cookie）→ 内嵌 JSON 深查 → 统一数据模型
+  ├─ src/translate.js          搜狗网页翻译：页面会话/cookie + MD5 签名 + 分块 + 缓存
   ├─ src/media.js              媒体白名单、Range、缓存
   └─ src/pages/**              SSR 页面（内联 CSS/JS，无外部资源）
          │
@@ -64,6 +67,7 @@ Cloudflare Worker（src/index.js）
 5. **媒体代理**：数据层只输出 `/media/<base64url(原始 fbcdn URL)>`，浏览器不直接访问 Facebook CDN。
 6. **缓存**：页面 HTML 120s（Cache API，key 含语言与 Cookie 配置状态），搜索 60s，首页/文档 300s，API 响应头 60s，媒体 86400s。
 7. **翻页（GraphQL）**：从页面 HTML 提取 `fb_dtsg`、`LSD`、`jazoest`、`__hs`、`__hsi`、`__spin_*` 等运行时会话参数，POST 到 Facebook 的持久化查询 `/api/graphql/`；原始游标存放在 Cache API，浏览器只拿到短 token（`c_` + 24 位 hex，TTL 1 小时）。
+8. **翻译（搜狗网页接口）**：`src/translate.js` 先 GET `https://fanyi.sogou.com/text?keyword=&transfrom=auto&transto=zh-CHS&model=general` 获取页面 Cookie、`secretCode`、`uuid`，再 POST `https://fanyi.sogou.com/api/transpc/text/result`；请求体含 `from`/`to`/`text`/`client`/`fr`/`needQc`/`uuid`，签名 `s = md5(from + to + text + secretCode)`。长文本按 1800 字符分块；译文写入 Cache API 24h；同一 Worker isolate 内复用搜狗会话约 5 分钟（失效时自动刷新重试）。
 
 ---
 
@@ -96,7 +100,7 @@ cp .dev.vars.example .dev.vars  # 填入 FB_COOKIE；本仓库已有本地 .dev.
 npm run dev                     # http://localhost:8787，出站走 127.0.0.1:7897
 PORT=8788 npm run dev           # 8787 被占用时换端口
 FB_PROXY_DISABLE=1 npm run dev  # 直连对照（本机通常不可用）
-npm test                        # 36 个用例：18 个代理通道/垫片 + 18 个解析/路由/缓存/媒体/翻页
+npm test                        # 46 个用例：18 个代理通道/垫片 + 20 个解析/路由/缓存/媒体/翻页/翻译 + 8 个搜狗翻译
 ```
 
 - `scripts/proxy-fetch.mjs`：实现 fetch 兼容的 HTTP/HTTPS 代理客户端（CONNECT 隧道、gzip/br/deflate 解压、重定向、流/二进制、AbortSignal）。
@@ -145,7 +149,13 @@ npm run verify:live                 # 默认验证 https://facebook.ailian.kdns.
 VERIFY_BASE=http://localhost:8788 VERIFY_PROXY_DISABLE=1 npm run verify:live
 ```
 
-脚本会依次验证 /health、搜索第 2 页 + 片段、主页第 2 页、评论第 2 页 + 片段。退出码：0 全部通过；2 表示 FB_COOKIE 缺失或失效（需要更新 secret）；1 其他失败。
+脚本会依次验证 /health、翻译接口、搜索第 2 页 + 片段、主页第 2 页、评论第 2 页 + 片段。退出码：0 全部通过；2 表示 FB_COOKIE 缺失或失效（需要更新 secret，翻译检查仍会先执行）；1 其他失败。
+
+如果自定义域名启用了地域访问限制（例如仅中国大陆 IP 可访问），本机不在大陆时可改用同一 Worker 的备用地址：
+
+```bash
+VERIFY_BASE=https://facebook-proxy.anxueshan2022.workers.dev npm run verify:live
+```
 
 
 ---
@@ -165,7 +175,8 @@ VERIFY_BASE=http://localhost:8788 VERIFY_PROXY_DISABLE=1 npm run verify:live
 | `/api/post/comments?cursor=<token>`（或 `?url=<FB链接>`） | JSON | `{ok:true,data:{comments,cursor}}`；`cursor` 为下一页 token；传 `url` 时从首批 SSR 评论之后开始 |
 | `/api/profile/<handle>`（`?cursor=<token>`） | JSON | `{ok:true,data:Profile}`（group handle 含斜杠：`/api/profile/groups/<slug>`）；`cursor` 翻页；主页 `cursor` 字段在用户/公共主页上非空 |
 | `/api/search?q=&tab=`（`?cursor=<token>`） | JSON | `{ok:true,data:SearchPage}`；`cursor` 翻页 |
-| `/docs` | HTML | 中英 API 文档（字段表、错误码、示例） |
+| `/api/translate` | JSON | GET `?text=&to=&from=` 或 POST JSON `{text,to?,from?}`；默认 `to=zh-CHS`；返回 `{ok:true,data:{translation,from,to,same,engine}}`；不需要 `FB_COOKIE` |
+| `/docs` | HTML | 中英 API 文档（字段表、错误码、示例；含翻译 API 与目标语言） |
 | `/settings?lang=zh|en&back=/` | 302 | 写 `fbp_lang` Cookie 后跳回站内 `back`（拒绝站外/协议相对地址） |
 | `/health` | JSON | `{ok,service,cookieConfigured,relayConfigured,ts}`，不包含 Cookie 值 |
 | `/robots.txt`、`/favicon.ico` | - | 禁止索引 / 内联 SVG 图标 |
@@ -218,6 +229,25 @@ CC=$(node -p "require('./c1.json').data.cursor")
 curl -s "https://facebook.ailian.kdns.fr/api/post/comments?cursor=$CC" > c2.json
 ```
 
+翻译示例（默认简体中文；不需要 FB_COOKIE）：
+
+```bash
+# 默认 to=zh-CHS
+curl -s -X POST 'https://facebook.ailian.kdns.fr/api/translate' \
+  -H 'content-type: application/json' \
+  --data '{"text":"Hello world"}'
+
+# 指定目标语言
+curl -s -X POST 'https://facebook.ailian.kdns.fr/api/translate' \
+  -H 'content-type: application/json' \
+  --data '{"text":"你好，世界。","to":"en"}'
+
+# GET 方式（适合短文本/调试）
+curl -s 'https://facebook.ailian.kdns.fr/api/translate?text=Good%20morning&to=ja'
+```
+
+响应：`{"ok":true,"data":{"translation":"...","from":"en","to":"zh-CHS","same":false,"engine":"sogou"}}`。`same=true` 表示译文与原文相同（源语言已是目标语言）。
+
 ---
 
 ## 7. 解析要点（实现摘要）
@@ -230,6 +260,7 @@ curl -s "https://facebook.ailian.kdns.fr/api/post/comments?cursor=$CC" > c2.json
 - **主页**：用户/公共主页从 `profile_header_renderer.user` 读头部；群组从 `profile_header_renderer.group`，封面兼容 `cover_renderer.cover_photo_content`；粉丝/成员文本按 URI 或 `group_member_profiles.formatted_count_text`；照片墙取 `PHOTOS` tile 的 Photo 节点。
 - **搜索**：`serpResponse.results.edges[].rendering_strategy` 递归取 `SearchPostViewModel` / `SearchNativeVideoViewModel` / `SearchProfileViewModel`；`top` 的 `result_rendering_strategies` 也会展开；`profiles[].kind` 由 `__typename`、URL 与 role 综合判断。
 - **登录识别**：优先使用响应头 `set-login: logged-out`；其次登录页特征（`login_form`、邮箱/密码表单等）。无 Cookie 或 Cookie 失效时搜索接口返回 404，本 Worker 转成 401 并提示。
+- **翻译（搜狗）**：`GET https://fanyi.sogou.com/text?keyword=&transfrom=auto&transto=zh-CHS&model=general` 获取 `secretCode`/`uuid` 和页面 Cookie；`POST https://fanyi.sogou.com/api/transpc/text/result`，请求体 `{from,to,text,client:"pc",fr:"browser_pc",needQc:1,s,uuid,exchange:false}`，其中 `s = md5(from + to + text + secretCode)`；响应译文在 `data.translate.dit`。Worker 用纯 JS MD5 实现签名，分块翻译长文并缓存译文；搜狗会话 Cookie 复用约 5 分钟，遇 `s10` 自动刷新一次。
 
 - **翻页（攻坚结论）**：通过真实登录态 Chromium 网络捕获发现，此前用脚本猜 GraphQL 参数报 `error 1357032` 是因为缺少完整的会话字段/请求头，并非接口不可用。Worker 现在复用页面 HTML 中的 `fb_dtsg` / `LSD` / `jazoest` 等参数，成功重放三个持久化查询：
   - 搜索：`SearchCometResultsPaginatedResultsQuery`，`doc_id=30075047865515231`；变量沿用页面初始预取器的 `args`，把 `cursor` 设为上一页 `serpResponse.results.page_info.end_cursor`。六个 tab 均实测可用。
@@ -254,6 +285,8 @@ curl -s "https://facebook.ailian.kdns.fr/api/post/comments?cursor=$CC" > c2.json
 11. **大页面 CPU/内存**：`/search/videos` HTML 解压后可达数十 MB（内嵌 DASH manifest）；Worker 的 CPU/内存限制下可能较慢。普通帖子/主页 1–3.5MB，页面缓存后命中很快。
 12. **会话风控**：短时间大量并发抓取（尤其同时多个浏览器/脚本共用同一 Cookie）可能触发 Facebook 将 Cookie 标记为 `logged-out`。如搜索返回 401/404 且页面变为登录页，请重新登录并更新 `FB_COOKIE`，并降低抓取频率。
 13. **只读与合规**：仅供个人阅读学习；不要用于批量抓取、自动互动或再分发内容；遵守 Facebook 服务条款和当地法律。
+14. **翻译（搜狗）限制**：走的是搜狗翻译网页的非官方接口，不是正式开放 API；若搜狗改版（页面字段、签名、接口路径变化）翻译会返回 `502 UPSTREAM_ERROR`，需要更新 `src/translate.js`。自动翻译目前只发生在帖子详情页的主帖/引用帖，评论需逐条点击；目标语言支持 `zh-CHS`（默认）、`en`、`ja`、`ko`、`fr`、`de`、`ru`、`es`，暂不支持简体↔繁体转换（实测搜狗对 `zh-CHT` 不转换）。单次请求文本上限 20000 字符，长文按 1800 字符分块；译文缓存 24h；翻译请求直接访问搜狗，不经过 `UPSTREAM_RELAY`；搜狗也可能对高频请求限流（返回 `429 RATE_LIMITED`）。
+15. **翻译不依赖 Facebook Cookie**：`/api/translate` 是独立公开端点，会消耗服务器出口请求搜狗；请不要用它批量翻译或刷接口。
 
 ---
 
@@ -262,12 +295,14 @@ curl -s "https://facebook.ailian.kdns.fr/api/post/comments?cursor=$CC" > c2.json
 ```
 src/index.js          Worker 入口：路由、SSR、API、缓存、设置、错误处理
 src/fbclient.js       数据层：抓取、重定向校验、Relay JSON 深查与统一模型
+src/translate.js      搜狗翻译：会话获取、MD5 签名、分块、缓存、错误映射
 src/media.js          媒体代理：白名单、Range、Cache API
 src/pages/            SSR 页面：index(compose)/layout/post/docs/i18n/client
 scripts/dev.mjs       本地 dev server（读取 .dev.vars、内存 caches、代理出站 fetch）
 scripts/proxy-fetch.mjs  fetch 兼容的 HTTP/HTTPS 代理客户端
 test/fb-fixtures.mjs  合成的 Relay HTML 夹具（无真实账号信息）
-test/fbproxy.test.mjs 解析、路由、API、缓存、媒体、设置、错误与翻页共 18 例
+test/fbproxy.test.mjs 解析、路由、API、缓存、媒体、设置、错误、翻页与翻译端点共 20 例
+test/translate.test.mjs 搜狗翻译：MD5/签名、语言、分块、缓存、会话刷新共 8 例
 test/proxy-fetch.test.mjs  代理通道与 dev 基础设施共 18 例
 research/fb-api.md    早期接口侦察笔记（翻页结论已被 pagination.md 更新）
 research/pagination.md 翻页攻坚：真实浏览器捕获、GraphQL 请求/变量/游标、结论与限制
@@ -291,6 +326,8 @@ wrangler.toml         Worker 名称、入口、兼容日期、自定义域名与
 - **翻页返回 502 且 GraphQL error 1357032**：多为 Cookie 已失效或页面 HTML 中未取到有效 `fb_dtsg`/`LSD`；刷新 Cookie 后重试。若 `doc_id` 失效，可用 `FB_SEARCH_DOC_ID` / `FB_PROFILE_DOC_ID` / `FB_COMMENTS_DOC_ID` 临时覆盖。
 - **会话被登出（set-login: logged-out）**：重新登录 Facebook，重新导出 Cookie 并 `wrangler secret put FB_COOKIE`；避免多个脚本/浏览器同时大量抓取。
 - **部署凭据**：`CLOUDFLARE_API_TOKEN` 需具备 Workers Scripts 编辑与对应 zone 的 DNS/Workers 自定义域名权限。若 `wrangler whoami` 提示 invalid access token，请更新 token 或先 `wrangler login`。
+- **翻译返回 502**：先直接验证 `curl -X POST 'https://<站点>/api/translate' -H 'content-type: application/json' -d '{"text":"hello"}'`。若搜狗页面结构变化或出口被限流，检查 `src/translate.js` 中的 `PAGE_URL`/`API_URL`、`secretCode`/`uuid` 解析与 MD5 签名；`errorCode=s10` 通常是搜狗会话/Cookie 失效，Worker 会自动刷新一次。
+- **翻译请求变慢**：首次翻译需先抓搜狗页面（约 0.5–1s）再调接口，译文缓存 24h、会话缓存 5 分钟；连续翻译同一内容会很快。
 
 ---
 

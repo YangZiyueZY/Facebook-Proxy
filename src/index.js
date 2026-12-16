@@ -1,6 +1,7 @@
 // Cloudflare Worker entry: a read-only Facebook proxy with SSR pages, JSON API and media proxy.
 
 import { FBError, getPost, getProfile, getProfilePosts, getPostComments, search, hasUsableCookie, SEARCH_TABS } from './fbclient.js';
+import { translateText } from './translate.js';
 import * as pageExtras from './pages/index.js';
 import { proxyMedia } from './media.js';
 import {
@@ -137,7 +138,7 @@ function preflight() {
     status: 204,
     headers: {
       'access-control-allow-origin': '*',
-      'access-control-allow-methods': 'GET, HEAD, OPTIONS',
+      'access-control-allow-methods': 'GET, HEAD, POST, OPTIONS',
       'access-control-allow-headers': 'content-type',
       'access-control-max-age': '86400'
     }
@@ -167,16 +168,17 @@ async function route(request, url, env, ctx, lang, hasCookie) {
     });
   }
 
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    throw new FBError(405, 'METHOD_NOT_ALLOWED', '只支持 GET / HEAD 请求');
+  const isApi = path === '/api' || path.indexOf('/api/') === 0;
+  const isTranslatePost = isApi && path === '/api/translate' && request.method === 'POST';
+  if (request.method !== 'GET' && request.method !== 'HEAD' && !isTranslatePost) {
+    throw new FBError(405, 'METHOD_NOT_ALLOWED', '只支持 GET / HEAD 请求（/api/translate 另支持 POST）');
   }
 
   if (path === '/health') return health(env, url);
   if (path === '/settings') return settings(url);
   if (url.pathname.indexOf('/media/') === 0) return proxyMedia(request, url, env, ctx);
 
-  const isApi = path === '/api' || path.indexOf('/api/') === 0;
-  if (isApi) return apiRoute(url, path, env, ctx);
+  if (isApi) return apiRoute(request, url, path, env, ctx);
 
   if (path === '/') {
     return cachedRender(request, ctx, { lang: lang, hasCookie: hasCookie }, HOME_CACHE_SECONDS, function () {
@@ -343,7 +345,41 @@ async function searchPage(request, url, env, ctx, lang, hasCookie) {
   return response;
 }
 
-async function apiRoute(url, path, env, ctx) {
+async function handleTranslate(request, url, env, ctx) {
+  let payload = null;
+  if (request.method === 'POST') {
+    const contentType = (request.headers.get('content-type') || '').toLowerCase();
+    if (contentType.indexOf('application/json') === -1) {
+      throw new FBError(400, 'BAD_REQUEST', 'POST /api/translate 需要 Content-Type: application/json');
+    }
+    let raw = '';
+    try { raw = await request.text(); } catch (err) { throw new FBError(400, 'BAD_REQUEST', '读取请求体失败'); }
+    if (raw.length > 200000) throw new FBError(400, 'BAD_REQUEST', '请求体过大');
+    try { payload = JSON.parse(raw || '{}'); } catch (err) { throw new FBError(400, 'BAD_REQUEST', '请求体不是有效的 JSON'); }
+  } else {
+    payload = {
+      text: url.searchParams.get('text') || '',
+      to: url.searchParams.get('to') || undefined,
+      from: url.searchParams.get('from') || undefined
+    };
+  }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new FBError(400, 'BAD_REQUEST', '请求体必须是 JSON 对象');
+  }
+  const text = typeof payload.text === 'string' ? payload.text : '';
+  if (!text.trim()) throw new FBError(400, 'BAD_REQUEST', '缺少要翻译的文本（text）');
+  if (text.length > 20000) throw new FBError(400, 'BAD_REQUEST', '文本过长（最多 20000 字符）');
+  const tctx = {
+    env: env || {},
+    fetchImpl: env && env.FETCH_IMPL ? env.FETCH_IMPL : undefined,
+    waitUntil: ctx && typeof ctx.waitUntil === 'function' ? function (promise) { ctx.waitUntil(promise); } : undefined
+  };
+  const result = await translateText(tctx, text, { to: payload.to, from: payload.from });
+  return apiOk(result);
+}
+
+async function apiRoute(request, url, path, env, ctx) {
+  if (path === '/api/translate') return handleTranslate(request, url, env, ctx);
   const dataCtx = dataContext(env, ctx);
 
   if (path === '/api/post/comments') {

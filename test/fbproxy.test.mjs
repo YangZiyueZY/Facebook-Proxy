@@ -2,6 +2,7 @@ import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import worker from '../src/index.js';
+import { resetTranslateState } from '../src/translate.js';
 import { parsePostHtml, parseProfileHtml, parseSearchHtml, decodeMediaToken, proxyMediaUrl } from '../src/fbclient.js';
 import {
   POST_URL, REEL_URL, MEDIA_BYTES,
@@ -29,6 +30,7 @@ function makeCache() {
 
 beforeEach(() => {
   globalThis.caches = makeCache();
+  resetTranslateState();
 });
 
 after(() => {
@@ -38,7 +40,7 @@ after(() => {
 function makeEnv(options) {
   const opts = options || {};
   const cookie = 'cookie' in opts ? opts.cookie : 'c_user=1001; xs=test-xs; datr=test-datr';
-  const calls = { pages: [], media: [], graphql: [] };
+  const calls = { pages: [], media: [], graphql: [], sogou: [] };
   const FETCH_IMPL = async function (url, init) {
     const target = String(url);
     const headers = new Headers((init && init.headers) || {});
@@ -78,6 +80,25 @@ function makeEnv(options) {
       else if (friendly === 'CommentsListComponentsPaginationQuery') text = commentsGqlText();
       else return new Response('unexpected GraphQL operation', { status: 500, headers: { 'content-type': 'text/plain' } });
       return new Response(text, { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } });
+    }
+    if (target.indexOf('fanyi.sogou.com') !== -1) {
+      if (target.indexOf('/api/transpc/text/result') !== -1) {
+        const body = JSON.parse((init && init.body) || '{}');
+        calls.sogou.push({ kind: 'api', body: body, headers: headers });
+        const payload = {
+          status: 0, info: 'success',
+          data: {
+            translate: { errorCode: '0', from: 'en', to: body.to, dit: '[zh]' + body.text },
+            detect: { detect: 'en' }
+          }
+        };
+        return new Response(JSON.stringify(payload), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } });
+      }
+      calls.sogou.push({ kind: 'page', url: target });
+      const pageHeaders = new Headers({ 'content-type': 'text/html; charset=utf-8' });
+      pageHeaders.append('set-cookie', 'SUV=test-suv; Path=/; HttpOnly');
+      pageHeaders.append('set-cookie', 'SUID=test-suid; Path=/');
+      return new Response('<!doctype html><html><script>window.__INITIAL_STATE__={"secretCode":109984457,"uuid":"test-uuid-1234"}</script></html>', { status: 200, headers: pageHeaders });
     }
     calls.pages.push({ url: target, headers: headers });
     if (target.indexOf('EVILREDIRECT') !== -1) {
@@ -598,4 +619,85 @@ test('worker: comment pagination via opaque cursor and fragment', async function
 
   const bad = await call('/post/comments?cursor=c_000000000000000000000000&fragment=1', { env: env });
   assert.equal(bad.status, 400);
+});
+
+
+/* ------------------------------------------------------------------ */
+/* Translation API (Sogou)                                             */
+/* ------------------------------------------------------------------ */
+
+test('worker: /api/translate POST defaults to zh-CHS and calls Sogou without FB cookie', async function () {
+  const env = makeEnv({ cookie: '' });
+  const res = await call('/api/translate', {
+    method: 'POST', env: env,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'Hello world' })
+  });
+  const body = await jsonOf(res);
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.data.translation, '[zh]Hello world');
+  assert.equal(body.data.to, 'zh-CHS');
+  assert.equal(body.data.from, 'en');
+  assert.equal(body.data.same, false);
+  assert.equal(body.data.engine, 'sogou');
+  assert.equal(res.headers.get('access-control-allow-origin'), '*');
+  assert.equal(env.calls.sogou.length, 2);
+  assert.equal(env.calls.sogou[0].kind, 'page');
+  const apiCall = env.calls.sogou[1];
+  assert.equal(apiCall.kind, 'api');
+  assert.equal(apiCall.body.to, 'zh-CHS');
+  assert.equal(apiCall.body.text, 'Hello world');
+  assert.equal(apiCall.body.s, '83f11075acebaaa19360211ce78d1822');
+});
+
+test('worker: /api/translate target selection, GET fallback and validation', async function () {
+  const env = makeEnv();
+  const postEn = await call('/api/translate', {
+    method: 'POST', env: env, headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ text: '你好，世界。', to: 'en' })
+  });
+  const enBody = await jsonOf(postEn);
+  assert.equal(postEn.status, 200);
+  assert.equal(enBody.data.to, 'en');
+  assert.equal(enBody.data.translation, '[zh]你好，世界。');
+
+  const getRes = await call('/api/translate?text=' + encodeURIComponent('Good morning') + '&to=ja', { env: env });
+  const getBody = await jsonOf(getRes);
+  assert.equal(getRes.status, 200);
+  assert.equal(getBody.data.to, 'ja');
+  assert.equal(getBody.data.translation, '[zh]Good morning');
+
+  const badTarget = await call('/api/translate', {
+    method: 'POST', env: env, headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'Hello', to: 'klingon' })
+  });
+  assert.equal(badTarget.status, 400);
+  assert.equal((await jsonOf(badTarget)).error.code, 'BAD_REQUEST');
+
+  const missing = await call('/api/translate', {
+    method: 'POST', env: env, headers: { 'content-type': 'application/json' }, body: JSON.stringify({})
+  });
+  assert.equal(missing.status, 400);
+  assert.equal((await jsonOf(missing)).error.code, 'BAD_REQUEST');
+
+  const wrongType = await call('/api/translate', {
+    method: 'POST', env: env, headers: { 'content-type': 'text/plain' }, body: 'Hello'
+  });
+  assert.equal(wrongType.status, 400);
+  assert.equal((await jsonOf(wrongType)).error.code, 'BAD_REQUEST');
+
+  const badJson = await call('/api/translate', {
+    method: 'POST', env: env, headers: { 'content-type': 'application/json' }, body: '{bad'
+  });
+  assert.equal(badJson.status, 400);
+
+  const preflight = await call('/api/translate', { method: 'OPTIONS', env: env, headers: { origin: 'https://example.com', 'access-control-request-method': 'POST' } });
+  assert.equal(preflight.status, 204);
+  assert.match(preflight.headers.get('access-control-allow-methods'), /POST/);
+  assert.match(preflight.headers.get('access-control-allow-headers'), /content-type/i);
+
+  const badMethod = await call('/api/search?q=test&tab=posts', { method: 'POST', env: env, headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(badMethod.status, 405);
+  assert.equal((await jsonOf(badMethod)).error.code, 'METHOD_NOT_ALLOWED');
 });

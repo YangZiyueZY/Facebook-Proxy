@@ -35,7 +35,7 @@ import {
   renderPostCard,
   renderPostDetailCard,
 } from "./post.js";
-import { renderInteractiveScript } from "./client.js";
+import { renderInteractiveScript, renderTranslateScript } from "./client.js";
 import { renderDocsPage } from "./docs.js";
 
 export { renderDocsPage, renderLayout };
@@ -291,7 +291,7 @@ export function renderPostPage(post, options = {}) {
     lang: lang,
     body: body,
     lightbox: hasGallery,
-    scripts: renderInteractiveScript(lang),
+    scripts: renderInteractiveScript(lang) + "\n" + renderTranslateScript(lang),
   });
 }
 

@@ -19,6 +19,7 @@ import {
   safeImageUrl,
   safeInternalHref,
   searchHref,
+  TRANSLATE_LANGS,
 } from "./layout.js";
 import { normalizeUiLang, t } from "./i18n.js";
 
@@ -366,6 +367,57 @@ function renderGroupChip(group, lang) {
   return '<span class="post-group">' + escapeHtml(label) + "</span>";
 }
 
+/* ============================== 翻译 UI（搜狗） ============================== */
+/**
+ * 翻译目标语言选择栏：紧凑 select（默认 zh-CHS），选项与后端 /api/translate 一致。
+ * 页面内联脚本会按 localStorage 键 fbp_translate_to 恢复选择；无 JS 时由 noscript 隐藏。
+ */
+export function renderTranslateBar(lang) {
+  const l = normalizeUiLang(lang);
+  const options = TRANSLATE_LANGS.map(function (item, i) {
+    return (
+      '<option value="' + escapeAttr(item.code) + '"' + (i === 0 ? " selected" : "") + ">" +
+      escapeHtml(item.label) + "</option>"
+    );
+  }).join("");
+  return (
+    '<div class="tr-bar" data-translate-bar>' +
+    '<label class="tr-bar-label" for="tr-lang">' + escapeHtml(t(l, "translate.target")) + "</label>" +
+    '<select class="tr-select" id="tr-lang" data-translate-lang aria-label="' +
+    escapeAttr(t(l, "translate.langAria")) + '">' + options + "</select>" +
+    '<span class="tr-bar-provider">' + escapeHtml(t(l, "translate.provider")) + "</span>" +
+    "</div>"
+  );
+}
+
+/**
+ * 翻译面板骨架（初始 hidden；client.js 用 textContent 写入译文，不注入 HTML）。
+ * kind: "post" | "shared"（自动翻译）| "comment"（按需翻译）。
+ * 结构：provider + 操作（自动面板含 手动翻译/显示隐藏）/ 译文 / 状态 / 同原文提示 / 错误+重试。
+ */
+export function renderTranslatePanel(kind, lang) {
+  const l = normalizeUiLang(lang);
+  const isComment = kind === "comment";
+  const provider = '<span class="tr-provider">' + escapeHtml(t(l, "translate.provider")) + "</span>";
+  const actions = isComment
+    ? ""
+    : '<span class="tr-actions">' +
+      '<button type="button" class="tr-link" data-tr-translate hidden>' + escapeHtml(t(l, "translate.button")) + "</button>" +
+      '<button type="button" class="tr-link" data-tr-toggle hidden>' + escapeHtml(t(l, "translate.hide")) + "</button>" +
+      "</span>";
+  return (
+    '<div class="tr-panel' + (isComment ? " tr-panel--comment" : "") + '" data-tr-panel data-tr-kind="' + escapeAttr(kind) + '"' +
+    (isComment ? "" : ' data-tr-auto="' + escapeAttr(kind) + '"') + " hidden>" +
+    '<div class="tr-panel-head">' + provider + actions + "</div>" +
+    '<p class="tr-text" data-tr-text hidden></p>' +
+    '<p class="tr-status" data-tr-status role="status" aria-live="polite" hidden></p>' +
+    '<p class="tr-note" data-tr-note hidden></p>' +
+    '<div class="tr-error" data-tr-error hidden><span data-tr-error-text></span>' +
+    '<button type="button" class="tr-link" data-tr-retry>' + escapeHtml(t(l, "translate.retry")) + "</button></div>" +
+    "</div>"
+  );
+}
+
 /** 转发 / 引用帖（最多一层，由数据层保证）。 */
 export function renderQuotedPost(shared, options = {}) {
   const s = shared && typeof shared === "object" ? shared : null;
@@ -401,7 +453,11 @@ export function renderQuotedPost(shared, options = {}) {
       ? '<a class="quoted-time" href="' + escapeAttr(href) + '" title="' + escapeAttr(abs) + '"><time datetime="' + iso + '">' + escapeHtml(rel) + "</time></a>"
       : '<span class="quoted-time" title="' + escapeAttr(abs) + '"><time datetime="' + iso + '">' + escapeHtml(rel) + "</time></span>";
   }
-  const textHtml = text.trim() !== "" ? '<div class="quoted-text">' + linkify(text, lang) + "</div>" : "";
+  const withTranslate = options.translate === true;
+  const textHtml = text.trim() !== ""
+    ? '<div class="quoted-text"' + (withTranslate ? ' data-translate-source="shared"' : "") + ">" +
+      linkify(text, lang) + "</div>" + (withTranslate ? renderTranslatePanel("shared", lang) : "")
+    : "";
   return (
     '<aside class="quoted" aria-label="' + escapeAttr(t(lang, "post.sharedHeading")) + '">' +
     '<p class="quoted-label">' + escapeHtml(t(lang, "post.sharedLabel")) + "</p>" +
@@ -516,7 +572,12 @@ export function renderPostDetailCard(post, options = {}) {
     ? '<div class="post-subline">' + subParts.join('<span class="post-dot" aria-hidden="true">·</span>') + "</div>"
     : "";
 
-  const textHtml = hasText ? '<div class="post-text">' + linkify(text, lang) + "</div>" : "";
+  const mainTextHtml = hasText
+    ? '<div class="post-text" data-translate-source="post">' + linkify(text, lang) + "</div>" +
+      renderTranslateBar(lang) + renderTranslatePanel("post", lang)
+    : "";
+  // 没有主帖正文时，语言选择栏仍输出（评论区按需翻译也使用它）；始终只输出一次。
+  const barHtml = hasText ? "" : renderTranslateBar(lang);
   const mediaHtml = renderMediaBlock(p.media, {
     lang: lang,
     gallery: "detail-" + (postId || "post"),
@@ -524,7 +585,7 @@ export function renderPostDetailCard(post, options = {}) {
   });
   const linkHtml = renderLinkCard(p.link, lang);
   const quotedHtml = p.shared
-    ? renderQuotedPost(p.shared, { lang: lang, gallery: "detail-shared-" + (postId || "post"), eager: false })
+    ? renderQuotedPost(p.shared, { lang: lang, gallery: "detail-shared-" + (postId || "post"), eager: false, translate: true })
     : "";
 
   const statsHtml = renderStats(p.stats, lang);
@@ -542,10 +603,11 @@ export function renderPostDetailCard(post, options = {}) {
   const reactionsHtml = renderReactionBreakdown(p.reactions, lang);
 
   return (
+    '<noscript><style>.tr-bar,.tr-comment-btn{display:none!important}</style></noscript>' +
     '<article class="card post post--detail">' +
     '<header class="post-head">' + avatarHtml +
     '<div class="post-head-main"><div class="post-head-line">' + nameHtml + "</div>" + subline + "</div></header>" +
-    textHtml + mediaHtml + linkHtml + quotedHtml + footHtml + reactionsHtml + "</article>"
+    mainTextHtml + barHtml + mediaHtml + linkHtml + quotedHtml + footHtml + reactionsHtml + "</article>"
   );
 }
 
@@ -566,7 +628,7 @@ function renderComment(comment, lang) {
   const nameHtml = authorHref
     ? '<a class="comment-name" href="' + escapeAttr(authorHref) + '">' + escapeHtml(authorName) + "</a>"
     : '<span class="comment-name">' + escapeHtml(authorName) + "</span>";
-  const textHtml = text.trim() !== "" ? '<div class="comment-text">' + linkify(text, lang) + "</div>" : "";
+  const textHtml = text.trim() !== "" ? '<div class="comment-text" data-translate-source="comment">' + linkify(text, lang) + "</div>" : "";
 
   const meta = [];
   const rel = formatRelativeTime(c.createdAt, lang);
@@ -585,10 +647,18 @@ function renderComment(comment, lang) {
       icon("like") + "<span>" + escapeHtml(formatted === null ? String(likes) : formatted) + "</span></span>"
     );
   }
+  const translateHtml = text.trim() !== ""
+    ? '<div class="comment-tr" data-tr-comment>' +
+      '<button type="button" class="tr-comment-btn" data-translate-comment aria-expanded="false">' +
+      escapeHtml(t(lang, "translate.button")) + "</button>" +
+      renderTranslatePanel("comment", lang) +
+      "</div>"
+    : "";
   return (
     '<article class="comment"' + attr("data-comment-id", firstText(c.id) || null) + ">" + avatarHtml +
     '<div class="comment-main"><div class="comment-bubble"><div class="comment-head">' + nameHtml + "</div>" +
     textHtml + "</div>" + (meta.length ? '<div class="comment-meta">' + meta.join("") + "</div>" : "") +
+    translateHtml +
     "</div></article>"
   );
 }

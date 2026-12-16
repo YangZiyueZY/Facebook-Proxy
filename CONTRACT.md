@@ -131,6 +131,20 @@ export function renderErrorPage(status, message, extraHtml = '', opts = {})
 
 ---
 
+---
+
+## 翻译扩展（v1.2，2026-12-17 实现）
+
+- 数据层模块：`src/translate.js`
+  - `translateText(ctx, text, { to, from })` → `{ translation, from, to, same, engine: "sogou" }`
+  - 默认目标语言 `zh-CHS`（简体中文），源语言 `auto`；支持目标：`zh-CHS`、`en`、`ja`、`ko`、`fr`、`de`、`ru`、`es`。
+  - 翻译走搜狗网页翻译接口（页面 Cookie + `secretCode`/`uuid` + `md5(from+to+text+secretCode)` 签名）；结果缓存 24h。
+- Worker 端点：`GET /api/translate?text=&to=&from=`、`POST /api/translate`（JSON `{text,to?,from?}`），默认 `to=zh-CHS`；不需要 `FB_COOKIE`；CORS 允许 POST。
+  - 成功响应：`{ ok:true, data:{ translation, from, to, same, engine } }`。
+  - 400 参数/文本/语言错误；429 搜狗限流；502 搜狗上游错误。
+- 页面层（src/pages/**）：帖子详情页主帖/引用帖自动翻译、目标语言选择（默认简体中文）、显示/隐藏译文与失败重试；评论区按需翻译按钮。
+- 逆向细节与限制见 `research/sogou-translate.md`。
+
 ## 翻页扩展（v1.1，2026-12-16 实现）
 
 - 数据层新增导出：`getProfilePosts(ctx, handle, { cursor })` → `{ posts, cursor }`；`getPostComments(ctx, input, { cursor })` → `{ comments, cursor, feedbackId }`。

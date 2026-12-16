@@ -52,6 +52,16 @@ async function main() {
   report('health', health.status === 200 && h.ok === true && h.service === 'facebook-proxy', 'cookieConfigured=' + h.cookieConfigured);
   if (!h.cookieConfigured) { authBlocked = true; console.log('AUTH  /health 报告 cookieConfigured=false'); }
 
+  // 0) Translation (Sogou; does not need a Facebook cookie)
+  const tr = await request('/api/translate', {
+    method: 'POST',
+    headers: { accept: 'application/json', 'content-type': 'application/json' },
+    body: JSON.stringify({ text: 'The quick brown fox jumps over the lazy dog.' })
+  });
+  const trData = tr.json && tr.json.ok ? tr.json.data : null;
+  report('translate POST (default zh-CHS)', tr.status === 200 && Boolean(trData) && trData.to === 'zh-CHS' && typeof trData.translation === 'string' && trData.translation.length > 0 && trData.translation !== 'The quick brown fox jumps over the lazy dog.' && trData.same !== true,
+    trData ? ('translation=' + JSON.stringify(trData.translation) + ' from=' + trData.from) : ('HTTP ' + tr.status + (tr.json && tr.json.error ? ' ' + tr.json.error.message : '')));
+
   // 1) Search pagination
   let searchToken = null;
   if (!authBlocked) {
