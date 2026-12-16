@@ -1,0 +1,11 @@
+name = "facebook-proxy"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+workers_dev = true
+
+routes = [
+  { pattern = "facebook.ailian.kdns.fr", custom_domain = true }
+]
+
+[vars]
+UPSTREAM_RELAY = ""
