@@ -120,6 +120,7 @@ cookie: <FB_COOKIE>
 - `src/pages/`：搜索/主页/评论的“加载更多”按钮 JS 渐进增强（fetch 片段并追加）；无 JS 时搜索/主页回退为整页下一页
 - 测试：`test/fbproxy.test.mjs` 新增 4 个翻页测试，用合成 HTML + 模拟 GraphQL 响应覆盖 token 存取、查询名/doc_id/变量、片段输出与过期错误；不依赖真实 Facebook
 - 运行限制：翻页 token 在 Cache API 中，按数据中心隔离且 1 小时过期；过期或换机房后需重新加载列表。GraphQL 翻页直接访问 Facebook，不经过 `UPSTREAM_RELAY`（该中继按 GET `?u=` 设计，不支持 POST body）
+- 生产验证：用一个临时 Worker 在 Cloudflare 上验证了 `caches.default.put/match` 使用 `https://fb-cursor.internal/<token>` 作为 cache key 的跨请求存取（同 colo `SIN`，连续 3 次 put→get 均 200，临时 Worker 随后已删除）。这排除了“自定义 cache key 在线上不可用”的风险；剩余未验证项只是带有效 `FB_COOKIE` 的 Facebook GraphQL 请求。
 
 ## 9. 会话失效事件（重要）
 
