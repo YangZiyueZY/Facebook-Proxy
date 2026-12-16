@@ -8,6 +8,60 @@ export const AVATAR_PAGE = 'https://scontent-sin6-2.xx.fbcdn.net/v/t39.30808-1/p
 export const PHOTO_1 = 'https://scontent-sin6-2.xx.fbcdn.net/v/t39.30808-6/photo-1.jpg?stp=dst&sig=1';
 export const PHOTO_2 = 'https://scontent-sin11-2.xx.fbcdn.net/v/t39.30808-6/photo-2.jpg?stp=dst&sig=2';
 export const MEDIA_BYTES = Buffer.from('0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ');
+export const FEEDBACK_ID = 'ZmVlZGJhY2s6dGVzdGZlZWRiYWNr';
+export const COMMENT_CURSOR = 'COMMENT_CURSOR_PAGE_1';
+export const PROFILE_CURSOR = 'Cg8Ob3JnYW5pY19jdXJzb3IJTESTPROFILE';
+export const SEARCH_CURSOR = 'TEST_SEARCH_CURSOR_PAGE_1';
+
+function authScript(extraEntries) {
+  const entries = [
+    ['DTSGInitialData', [], { token: 'test-dtsg' }],
+    ['LSD', [], { token: 'test-lsd-token' }],
+    ['SiteData', [], { haste_session: 'test-hs', hsi: '123', server_revision: 123, __spin_r: 123, __spin_b: 'trunk', __spin_t: 456, ef_page: 'TestRoute' }]
+  ].concat(extraEntries || []);
+  return '<script type="application/json">' + JSON.stringify({ require: entries }) + '</script>';
+}
+
+function addAuth(html, extraEntries) {
+  return html.replace('</body>', authScript(extraEntries) + '</body>');
+}
+
+function searchPreloaderVars() {
+  return {
+    count: 5,
+    allow_streaming: false,
+    args: {
+      callsite: 'COMET_GLOBAL_SEARCH',
+      config: { exact_match: false },
+      context: { bsid: 'test-bsid', tsid: null },
+      experience: { client_defined_experiences: ['ADS_PARALLEL_FETCH'], encoded_server_defined_params: null, fbid: null, type: 'POSTS_TAB' },
+      filters: [],
+      text: 'genshin'
+    },
+    feedbackSource: 23,
+    fetch_filters: true,
+    renderLocation: 'search_results_page',
+    scale: 3,
+    useDefaultActor: false
+  };
+}
+
+function profilePreloaderVars() {
+  return {
+    count: 1,
+    feedbackSource: 0,
+    feedLocation: 'TIMELINE',
+    omitPinnedPost: true,
+    privacySelectorRenderLocation: 'COMET_STREAM',
+    renderLocation: 'timeline',
+    runWithContinuationKey: true,
+    scale: 3,
+    trackingCode: null,
+    userID: '1001',
+    postedBy: { group: 'OWNER' },
+    __relay_internal__pv__TestFlagrelayprovider: true
+  };
+}
 
 function wrap(value) {
   return '<!doctype html><html><head><meta charset="utf-8"><title>Fixture</title></head><body>' +
@@ -79,6 +133,7 @@ export function makeStory(options) {
       }
     },
     top_level_comments: {
+      page_info: { has_next_page: true, end_cursor: COMMENT_CURSOR },
       edges: [
         {
           node: {
@@ -110,6 +165,7 @@ export function makeStory(options) {
     post_id: postId,
     creation_time: 1797138905,
     actors: [author],
+    feedback: { id: FEEDBACK_ID },
     comet_sections: {
       content: { story: inner },
       feedback: {
@@ -150,7 +206,7 @@ export function makeStory(options) {
 }
 
 export function postHtml() {
-  return wrap(serverPayload({ node_v2: makeStory().outer }));
+  return addAuth(wrap(serverPayload({ node_v2: makeStory().outer })));
 }
 
 export function videoPostHtml() {
@@ -206,11 +262,16 @@ export function profileHtml() {
   const data = {
     user: {
       profile_header_renderer: { user: headerUser },
-      timeline_list_feed_units: { edges: [{ node: story }] },
+      timeline_list_feed_units: {
+        edges: [{ node: story }],
+        page_info: { has_next_page: true, end_cursor: PROFILE_CURSOR }
+      },
       profile_tile_sections: { edges: [{ node: photoSection }] }
     }
   };
-  return wrap(serverPayload(data));
+  return addAuth(wrap(serverPayload(data)), [
+    ['ProfilePreloader', [], { queryID: '998', variables: profilePreloaderVars(), queryName: 'ProfileCometTimelineFeedQuery' }]
+  ]);
 }
 
 export function searchHtml() {
@@ -234,6 +295,7 @@ export function searchHtml() {
   };
   const serpResponse = {
     results: {
+      page_info: { has_next_page: true, end_cursor: SEARCH_CURSOR },
       edges: [
         {
           node: { role: 'TOP_PUBLIC_POSTS' },
@@ -255,7 +317,9 @@ export function searchHtml() {
       ]
     }
   };
-  return wrap(serverPayload({ serpResponse: serpResponse }));
+  return addAuth(wrap(serverPayload({ serpResponse: serpResponse })), [
+    ['SearchPreloader', [], { queryID: '999', variables: searchPreloaderVars(), queryName: 'SearchCometResultsInitialResultsQuery' }]
+  ]);
 }
 
 export function reelHtml() {
@@ -317,4 +381,109 @@ export function reelHtml() {
     '<script type="application/json">' + JSON.stringify(main) + '</script>' +
     '<script type="application/json">' + JSON.stringify(supplemental) + '</script>' +
     '</body></html>';
+}
+
+
+export function searchGqlText() {
+  const story = makeStory({
+    postId: '666000111222333',
+    token: 'pfbid0PAGE2TOKEN',
+    text: 'Search page two post',
+    author: {
+      id: '3001',
+      name: 'Genshin Impact',
+      url: FB + '/Genshinimpact',
+      profile_picture: { uri: AVATAR_PAGE }
+    }
+  }).outer;
+  return JSON.stringify({
+    data: {
+      serpResponse: {
+        results: {
+          edges: [{
+            node: { role: 'TOP_PUBLIC_POSTS' },
+            rendering_strategy: {
+              __typename: 'SearchRichPostRenderingStrategy',
+              view_model: { __typename: 'SearchPostViewModel', click_model: { story: story } }
+            }
+          }],
+          page_info: { has_next_page: false, end_cursor: null }
+        }
+      }
+    },
+    extensions: { is_final: true }
+  });
+}
+
+export function profileGqlText() {
+  const storyOne = makeStory({
+    postId: '777000111222333',
+    token: 'pfbid0PROFILEPAGE2',
+    text: 'Profile page two post one'
+  }).outer;
+  const storyTwo = makeStory({
+    postId: '888000111222333',
+    token: 'pfbid0PROFILEPAGE2B',
+    text: 'Profile page two post two'
+  }).outer;
+  const parts = [
+    {
+      data: {
+        node: {
+          __typename: 'User',
+          id: '1001',
+          timeline_list_feed_units: { edges: [{ node: storyOne }] }
+        }
+      },
+      extensions: { is_final: false }
+    },
+    {
+      label: 'ProfileCometTimelineFeed_user$stream$ProfileCometTimelineFeed_user_timeline_list_feed_units',
+      path: ['node', 'timeline_list_feed_units', 'edges', 1],
+      data: { node: storyTwo, cursor: 'stream-cursor' },
+      extensions: { is_final: false }
+    },
+    {
+      label: 'ProfileCometTimelineFeed_user$defer$ProfileCometTimelineFeed_user_timeline_list_feed_units$page_info',
+      path: ['node', 'timeline_list_feed_units'],
+      data: { page_info: { has_next_page: true, end_cursor: 'Cg8Ob3JnYW5pY19jdXJzb3IJTESTPROFILEPAGE2' } },
+      extensions: { is_final: true }
+    }
+  ];
+  return parts.map(function (part) { return JSON.stringify(part); }).join('\n');
+}
+
+export function commentsGqlText() {
+  const nodes = [
+    {
+      legacy_fbid: 'comment-p2-1',
+      body: { text: 'More comments loaded' },
+      created_time: 1797140000,
+      author: { name: 'New Commenter', id: '4004', profile_picture: { uri: AVATAR } },
+      feedback: { reaction_count: 2, replies_fields: { total_count: 0 } }
+    },
+    {
+      legacy_fbid: 'comment-p2-2',
+      body: { text: 'Another loaded comment' },
+      created_time: 1797140005,
+      author: { name: 'Second Commenter', id: '4005', profile_picture_depth_0: { uri: AVATAR } },
+      feedback: { reaction_count: 0 }
+    }
+  ];
+  return JSON.stringify({
+    data: {
+      node: {
+        __typename: 'Feedback',
+        id: FEEDBACK_ID,
+        comment_rendering_instance_for_feed_location: {
+          comments: {
+            edges: nodes.map(function (node) { return { node: node }; }),
+            page_info: { has_next_page: true, end_cursor: 'COMMENT_CURSOR_PAGE_2' },
+            total_count: 9
+          }
+        }
+      }
+    },
+    extensions: { is_final: true }
+  });
 }

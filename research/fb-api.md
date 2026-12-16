@@ -1,5 +1,7 @@
 # Facebook 只读接口侦察笔记（research / task-3）
 
+> **更新（2026-12-16 晚）**：本文 §4.4 与 §7 中“搜索翻页不可用/回复正文拿不到”的结论，已被后续真实登录态浏览器网络捕获推翻：搜索、用户/公共主页时间线、顶层评论均可通过持久化 GraphQL 查询翻页，已在 Worker 中实现。详见 [`research/pagination.md`](pagination.md)。本文保留作为早期静态侦察记录。
+
 抓取时间：2026-12-16（Asia/Shanghai），代理 `http://127.0.0.1:7897`，Chrome/131 UA，Cookie 从 `/tmp/fb-cookie.txt` 读取（仅作为 `curl -H "cookie: ..."` 使用，未写入任何文件/日志）。
 所有路径均在本次真实抓取的 HTML 中验证过；HTML 是 2026-12 的 logged-in Comet 页面（`__spin_r` 约 10593xxxxx）。
 **本文不含任何 Cookie、DTSG/LSD 值**。

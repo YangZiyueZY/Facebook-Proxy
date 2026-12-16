@@ -30,6 +30,7 @@ import {
   linkify,
   postHasGallery,
   renderAvatar,
+  renderCommentItems,
   renderCommentsSection,
   renderPostCard,
   renderPostDetailCard,
@@ -38,7 +39,14 @@ import { renderInteractiveScript } from "./client.js";
 import { renderDocsPage } from "./docs.js";
 
 export { renderDocsPage, renderLayout };
-export { renderPostCard, renderPostDetailCard, renderCommentsSection, postHasGallery, linkify } from "./post.js";
+export {
+  renderPostCard,
+  renderPostDetailCard,
+  renderCommentsSection,
+  renderCommentItems,
+  postHasGallery,
+  linkify,
+} from "./post.js";
 
 /* ============================== 内部工具 ============================== */
 function rawText(value) {
@@ -87,6 +95,81 @@ function renderNotice(tone, title, text, extraHtml) {
   );
 }
 
+/* ============================== 翻页 / 片段辅助 ============================== */
+/** 从站内路径中取 cursor 参数，清洗后仅用于片段画廊分组前缀（不参与 URL 安全）。 */
+function cursorTokenFromPath(path) {
+  const raw = typeof path === "string" ? path : "";
+  if (raw.charAt(0) !== "/" || raw.charAt(1) === "/") return "more";
+  try {
+    const u = new URL(raw, "https://example.invalid");
+    if (u.origin !== "https://example.invalid") return "more";
+    const token = (u.searchParams.get("cursor") || "").replace(/[^A-Za-z0-9_-]/g, "");
+    return token.slice(0, 32) || "more";
+  } catch (e) {
+    return "more";
+  }
+}
+
+/**
+ * 主页翻页链接：当前主页路径（去掉旧 cursor / fragment）+ "?cursor=" + encodeURIComponent(token)。
+ * 无 JS 回退时点击即加载下一页完整页面。
+ */
+function profileCursorHref(basePath, fallback, cursor) {
+  let base = "";
+  const candidate = typeof basePath === "string" && basePath.charAt(0) === "/" && basePath.charAt(1) !== "/" ? basePath : "";
+  if (candidate) {
+    try {
+      const u = new URL(candidate, "https://example.invalid");
+      if (u.origin === "https://example.invalid") {
+        u.searchParams.delete("cursor");
+        u.searchParams.delete("fragment");
+        base = u.pathname + u.search;
+      }
+    } catch (e) {
+      base = "";
+    }
+  }
+  if (!base) base = fallback || "/";
+  const sep = base.indexOf("?") === -1 ? "?" : "&";
+  return base + sep + "cursor=" + encodeURIComponent(String(cursor));
+}
+
+/** 搜索页与搜索片段共用的结果筛选：按 tab 决定展示帖子/人物以及 videos 的额外筛选。 */
+function selectSearchResults(data) {
+  const tab = normalizeSearchTab(data && data.tab);
+  const posts = (Array.isArray(data && data.posts) ? data.posts : []).filter(function (p) {
+    return p && typeof p === "object";
+  });
+  const profiles = (Array.isArray(data && data.profiles) ? data.profiles : []).filter(function (p) {
+    return p && typeof p === "object";
+  });
+  const showPosts = tab === "top" || tab === "posts" || tab === "videos";
+  const showProfiles = tab === "top" || tab === "people" || tab === "pages" || tab === "groups";
+  let postList = posts;
+  if (tab === "videos") {
+    const withVideo = posts.filter(function (p) {
+      return (Array.isArray(p.media) ? p.media : []).some(function (m) {
+        return m && typeof m === "object" && m.type === "video";
+      });
+    });
+    if (withVideo.length) postList = withVideo;
+  }
+  let profileList = profiles;
+  if (tab === "people" || tab === "pages" || tab === "groups") {
+    const wanted = tab === "people" ? "user" : tab === "pages" ? "page" : "group";
+    const matching = profiles.filter(function (p) {
+      return p && p.kind === wanted;
+    });
+    if (matching.length) profileList = matching;
+  }
+  return {
+    tab: tab,
+    posts: posts,
+    profiles: profiles,
+    postsShown: showPosts ? postList : [],
+    profilesShown: showProfiles ? profileList : [],
+  };
+}
 /* ============================== 首页 ============================== */
 /**
  * 首页：搜索框 + 粘贴 Facebook 链接直达 + Cookie 状态提示 + 功能说明 + 地址栏兜底。
@@ -198,7 +281,7 @@ export function renderPostPage(post, options = {}) {
     backLink("/", t(lang, "post.backHome")) +
     '<h1 class="sr-only">' + escapeHtml(t(lang, "post.heading", { name: authorName })) + "</h1>" +
     renderPostDetailCard(p, { lang: lang }) +
-    renderCommentsSection(p.comments, p.stats, lang);
+    renderCommentsSection(p.comments, p.stats, lang, { cursor: p.commentsCursor });
 
   return renderLayout({
     title: t(lang, "post.heading", { name: authorName }),
@@ -314,12 +397,24 @@ export function renderProfilePage(profile, options = {}) {
   const timelineCount = posts.length
     ? '<span class="section-count">' + escapeHtml(t(lang, "profile.postsOnPage", { count: posts.length })) + "</span>"
     : "";
+  const cursor = firstText(data.cursor);
+  const moreHref = cursor ? profileCursorHref(o.path || userHref || "/", userHref || "/", cursor) : "";
+  const timelineMore = moreHref
+    ? '<div class="load-more" data-more-wrap data-more-kind="profile">' +
+      '<a href="' + escapeAttr(moreHref) + '" data-more-control>' +
+      escapeHtml(t(lang, "common.loadMore")) + icon("chevronDown") + "</a>" +
+      '<p class="load-more-error" data-more-error role="status" aria-live="polite" hidden></p>' +
+      "</div>"
+    : "";
   const timelineHtml =
     '<section aria-labelledby="profile-timeline-heading">' +
     '<h2 class="section-head" id="profile-timeline-heading">' + escapeHtml(t(lang, "profile.timeline")) + timelineCount + "</h2>" +
-    '<div class="card">' + timelineInner + "</div></section>";
+    '<div class="card" data-profile-posts>' + timelineInner + "</div>" +
+    timelineMore +
+    "</section>";
 
   const hasGallery = photos.length > 0 || posts.some(postHasGallery);
+  const hasScript = posts.length > 0 || hasGallery || Boolean(cursor);
   const description = snippet(bio, 140) || category || t(lang, "site.tagline");
 
   return renderLayout({
@@ -330,7 +425,7 @@ export function renderProfilePage(profile, options = {}) {
     lang: lang,
     body: backLink("/", t(lang, "profile.backHome")) + headerHtml + photosHtml + timelineHtml,
     lightbox: hasGallery,
-    scripts: posts.length || hasGallery ? renderInteractiveScript(lang) : "",
+    scripts: hasScript ? renderInteractiveScript(lang) : "",
   });
 }
 
@@ -367,14 +462,9 @@ export function renderSearchPage(searchPage, options = {}) {
   const lang = o.lang;
   const data = searchPage && typeof searchPage === "object" ? searchPage : {};
   const query = typeof data.query === "string" ? data.query.trim() : firstText(data.query);
-  const tab = normalizeSearchTab(data.tab);
+  const sel = selectSearchResults(data);
+  const tab = sel.tab;
   const cursor = firstText(data.cursor);
-  const posts = (Array.isArray(data.posts) ? data.posts : []).filter(function (p) {
-    return p && typeof p === "object";
-  });
-  const profiles = (Array.isArray(data.profiles) ? data.profiles : []).filter(function (p) {
-    return p && typeof p === "object";
-  });
   const path = o.path || searchHref(query, tab, cursor);
 
   const formHtml =
@@ -406,27 +496,8 @@ export function renderSearchPage(searchPage, options = {}) {
   if (!query) {
     mainHtml = '<div class="card">' + renderEmpty(t(lang, "search.emptyTitle"), t(lang, "search.emptyHint")) + "</div>";
   } else {
-    const showPosts = tab === "top" || tab === "posts" || tab === "videos";
-    const showProfiles = tab === "top" || tab === "people" || tab === "pages" || tab === "groups";
-    let postList = posts;
-    if (tab === "videos") {
-      const withVideo = posts.filter(function (p) {
-        return (Array.isArray(p.media) ? p.media : []).some(function (m) {
-          return m && typeof m === "object" && m.type === "video";
-        });
-      });
-      if (withVideo.length) postList = withVideo;
-    }
-    let profileList = profiles;
-    if (tab === "people" || tab === "pages" || tab === "groups") {
-      const wanted = tab === "people" ? "user" : tab === "pages" ? "page" : "group";
-      const matching = profiles.filter(function (p) {
-        return p && p.kind === wanted;
-      });
-      if (matching.length) profileList = matching;
-    }
-    const postsShown = showPosts ? postList : [];
-    const profilesShown = showProfiles ? profileList : [];
+    const postsShown = sel.postsShown;
+    const profilesShown = sel.profilesShown;
     const totalCount = postsShown.length + profilesShown.length;
     const metaText = t(lang, "search.meta", {
       query: query,
@@ -461,12 +532,16 @@ export function renderSearchPage(searchPage, options = {}) {
       blocks = '<div class="card">' + renderEmpty(t(lang, "search.noneTitle"), t(lang, "search.noneHint")) + "</div>";
     }
     const loadMore = cursor
-      ? '<div class="load-more"><a href="' + escapeAttr(searchHref(query, tab, cursor)) + '">' +
-        escapeHtml(t(lang, "search.loadMore")) + icon("chevronDown") + "</a></div>"
+      ? '<div class="load-more" data-more-wrap data-more-kind="search">' +
+        '<a href="' + escapeAttr(searchHref(query, tab, cursor)) + '" data-more-control>' +
+        escapeHtml(t(lang, "search.loadMore")) + icon("chevronDown") + "</a>" +
+        '<p class="load-more-error" data-more-error role="status" aria-live="polite" hidden></p>' +
+        "</div>"
       : "";
     mainHtml =
       '<p class="result-meta">' + escapeHtml(metaText) + "</p>" +
-      blocks + loadMore;
+      '<div id="search-results" data-search-results>' + blocks + "</div>" +
+      loadMore;
   }
 
   const body =
@@ -477,14 +552,14 @@ export function renderSearchPage(searchPage, options = {}) {
     tabsHtml +
     mainHtml;
 
-  const hasPosts = query && posts.length > 0;
-  const hasGallery = hasPosts && posts.some(postHasGallery);
-  const scripts = hasPosts || hasGallery ? renderInteractiveScript(lang) : "";
+  const hasPosts = Boolean(query) && sel.posts.length > 0;
+  const hasGallery = hasPosts && sel.posts.some(postHasGallery);
+  const scripts = hasPosts || hasGallery || Boolean(query && cursor) ? renderInteractiveScript(lang) : "";
 
   return renderLayout({
     title: query ? t(lang, "search.titleQuery", { query: query }) : t(lang, "search.title"),
     description: query
-      ? t(lang, "search.meta", { query: query, tab: t(lang, "search.tab." + tab), count: posts.length + profiles.length })
+      ? t(lang, "search.meta", { query: query, tab: t(lang, "search.tab." + tab), count: sel.posts.length + sel.profiles.length })
       : t(lang, "search.emptyHint"),
     nav: "search",
     path: path,
@@ -496,6 +571,62 @@ export function renderSearchPage(searchPage, options = {}) {
   });
 }
 
+/* ============================== 翻页片段（Worker 调用） ============================== */
+/**
+ * 搜索结果片段：只含结果卡片 / 人物条目，不含页面框架、标题与加载更多。
+ * 由搜索页 JS 在点击加载更多时 fetch（URL 追加 fragment=1）并追加到 [data-search-results]；
+ * 筛选规则与 renderSearchPage 共用 selectSearchResults，保证 tab 行为一致。
+ */
+export function renderSearchResultsFragment(searchPage, options = {}) {
+  const o = normalizeOpts(options);
+  const lang = o.lang;
+  const data = searchPage && typeof searchPage === "object" ? searchPage : {};
+  const sel = selectSearchResults(data);
+  const token = cursorTokenFromPath(o.path);
+  const parts = [];
+  if (sel.profilesShown.length) {
+    parts.push(
+      '<div class="card"><ul class="people">' +
+      sel.profilesShown.map(function (p) {
+        return renderSearchProfile(p, lang);
+      }).join("") +
+      "</ul></div>"
+    );
+  }
+  if (sel.postsShown.length) {
+    parts.push(
+      '<div class="card">' +
+      sel.postsShown.map(function (p, i) {
+        return renderPostCard(p, { lang: lang, galleryPrefix: "search-more-" + token + "-" + i, index: i });
+      }).join("") +
+      "</div>"
+    );
+  }
+  if (!parts.length) return "";
+  return '<div class="search-more" data-search-fragment>' + parts.join("") + "</div>";
+}
+
+/**
+ * 主页时间线片段：只含帖子卡片（与时间线卡片同 markup），不含页面框架/标题/加载更多。
+ * 由主页 JS 在点击加载更多时 fetch（/u/<handle>?cursor=<token>&fragment=1）并追加到 [data-profile-posts]；
+ * 画廊分组前缀按本次请求 cursor 唯一化，避免与已加载帖子/共享帖的分组冲突。
+ */
+export function renderProfilePostsFragment(posts, options = {}) {
+  const o = normalizeOpts(options);
+  const lang = o.lang;
+  const list = (Array.isArray(posts) ? posts : []).filter(function (p) {
+    return p && typeof p === "object";
+  });
+  if (!list.length) return "";
+  const token = cursorTokenFromPath(o.path);
+  return list.map(function (p, i) {
+    return renderPostCard(p, { lang: lang, galleryPrefix: "profile-more-" + token + "-" + i, index: i });
+  }).join("");
+}
+
+/* 评论条目片段 renderCommentItems 由 post.js 导出，并在文件顶部重新导出；
+ * 与评论区卡片内条目/回复同结构，不含外层 section 标题与卡片。
+ * 帖子页 JS fetch('/post/comments?cursor=' + encodeURIComponent(cursor) + '&fragment=1') 后追加到 [data-comments-list]。 */
 /* ============================== 错误页 ============================== */
 const ERROR_CODES = [400, 401, 403, 404, 405, 429, 500, 502, 503, 504];
 
@@ -567,6 +698,9 @@ export const pages = {
   renderPostPage,
   renderProfilePage,
   renderSearchPage,
+  renderSearchResultsFragment,
+  renderProfilePostsFragment,
+  renderCommentItems,
   renderDocsPage,
   renderErrorPage,
 };

@@ -346,10 +346,13 @@ body.lb-open{overflow:hidden}
 .person-name{font-weight:650;font-size:14.5px;color:var(--fg);display:flex;align-items:center;gap:6px;flex-wrap:wrap;overflow-wrap:anywhere}
 .person-sub{display:block;margin-top:2px;font-size:12.5px;color:var(--fg-faint);overflow-wrap:anywhere}
 .kind-badge{flex:0 0 auto;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent);letter-spacing:.02em;line-height:1.5}
-.load-more{display:flex;justify-content:center;margin:18px 0 0}
-.load-more a{display:inline-flex;align-items:center;gap:6px;height:40px;padding:0 20px;border-radius:999px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg);font-size:13.5px;font-weight:600}
-.load-more a:hover{background:var(--surface-2);text-decoration:none}
+.load-more{display:flex;flex-direction:column;align-items:center;gap:8px;margin:18px 0 0}
+.load-more a,.load-more button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:40px;padding:0 20px;border-radius:999px;border:1px solid var(--border-strong);background:var(--surface);color:var(--fg);font:inherit;font-size:13.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.load-more a:hover,.load-more button:hover{background:var(--surface-2);text-decoration:none}
+.load-more a[aria-disabled="true"],.load-more button[aria-disabled="true"],.load-more button:disabled{opacity:.65;cursor:progress}
 .load-more svg{width:15px;height:15px;fill:currentColor;opacity:.7}
+.load-more-error{margin:0;text-align:center;font-size:12.5px;line-height:1.5;color:var(--danger)}
+.search-more{margin-top:12px;display:flex;flex-direction:column;gap:12px}
 /* ---------- error ---------- */
 .error-page{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;min-height:44vh;padding:36px 6px}
 .error-code{margin:0;font-size:clamp(56px,16vw,88px);font-weight:750;letter-spacing:-.045em;line-height:1;color:var(--fg);font-variant-numeric:tabular-nums}

@@ -5,7 +5,9 @@ import worker from '../src/index.js';
 import { parsePostHtml, parseProfileHtml, parseSearchHtml, decodeMediaToken, proxyMediaUrl } from '../src/fbclient.js';
 import {
   POST_URL, REEL_URL, MEDIA_BYTES,
-  postHtml, profileHtml, searchHtml, reelHtml
+  COMMENT_CURSOR, PROFILE_CURSOR, SEARCH_CURSOR, FEEDBACK_ID,
+  postHtml, profileHtml, searchHtml, reelHtml,
+  searchGqlText, profileGqlText, commentsGqlText
 } from './fb-fixtures.mjs';
 
 function makeCache() {
@@ -36,7 +38,7 @@ after(() => {
 function makeEnv(options) {
   const opts = options || {};
   const cookie = 'cookie' in opts ? opts.cookie : 'c_user=1001; xs=test-xs; datr=test-datr';
-  const calls = { pages: [], media: [] };
+  const calls = { pages: [], media: [], graphql: [] };
   const FETCH_IMPL = async function (url, init) {
     const target = String(url);
     const headers = new Headers((init && init.headers) || {});
@@ -63,6 +65,19 @@ function makeEnv(options) {
         status: 200,
         headers: { 'content-type': type, 'content-length': String(MEDIA_BYTES.length), 'accept-ranges': 'bytes' }
       });
+    }
+    if (target.indexOf('/api/graphql') !== -1) {
+      const form = new URLSearchParams((init && init.body) || '');
+      const friendly = form.get('fb_api_req_friendly_name') || '';
+      let variables = {};
+      try { variables = JSON.parse(form.get('variables') || '{}'); } catch (err) { variables = {}; }
+      calls.graphql.push({ friendly: friendly, docId: form.get('doc_id') || '', variables: variables, headers: headers, form: form });
+      let text = '';
+      if (friendly === 'SearchCometResultsPaginatedResultsQuery') text = searchGqlText();
+      else if (friendly === 'ProfileCometTimelineFeedRefetchQuery') text = profileGqlText();
+      else if (friendly === 'CommentsListComponentsPaginationQuery') text = commentsGqlText();
+      else return new Response('unexpected GraphQL operation', { status: 500, headers: { 'content-type': 'text/plain' } });
+      return new Response(text, { status: 200, headers: { 'content-type': 'application/json; charset=utf-8' } });
     }
     calls.pages.push({ url: target, headers: headers });
     if (target.indexOf('EVILREDIRECT') !== -1) {
@@ -131,6 +146,8 @@ test('parsePostHtml: album photos, stats, reactions and nested comment', functio
   assert.match(post.comments[0].replies[0].author.href, /^\/u\/id:1001$/);
   assert.equal(post.url, POST_URL);
   assert.equal(post.href, '/post?url=' + encodeURIComponent(POST_URL));
+  assert.equal(post.commentsCursor, COMMENT_CURSOR);
+  assert.equal(post.feedbackId, FEEDBACK_ID);
 });
 
 test('parsePostHtml: album and reel video media', function () {
@@ -165,6 +182,7 @@ test('parseProfileHtml: header, social text, timeline and photos', function () {
   assert.equal(profile.posts[0].media.length, 2);
   assert.equal(profile.photos.length, 1);
   assert.match(profile.photos[0].src, /^\/media\//);
+  assert.equal(profile.cursor, PROFILE_CURSOR);
 });
 
 test('parseSearchHtml: post results, profile results and cursor', function () {
@@ -177,7 +195,7 @@ test('parseSearchHtml: post results, profile results and cursor', function () {
   assert.equal(page.profiles[0].kind, 'page');
   assert.equal(page.profiles[0].href, '/u/Genshinimpact');
   assert.match(page.profiles[0].avatar, /^\/media\//);
-  assert.equal(page.cursor, null);
+  assert.equal(page.cursor, SEARCH_CURSOR);
 });
 
 test('media helpers: allowlist and token round-trip', function () {
@@ -424,4 +442,160 @@ test('worker: unsupported methods and unknown pages return correct error formats
   assert.equal(favicon.status, 200);
   assert.match(favicon.headers.get('content-type'), /image\/svg/);
   await favicon.text();
+});
+
+
+/* ------------------------------------------------------------------ */
+/* Pagination (opaque cursors + GraphQL replay)                        */
+/* ------------------------------------------------------------------ */
+
+test('worker: search pagination uses opaque cursors and GraphQL', async function () {
+  const env = makeEnv();
+  const base = '/api/search?q=genshin&tab=posts';
+  let res = await call(base, { env: env });
+  let body = await jsonOf(res);
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.data.posts.length, 1);
+  assert.match(body.data.cursor, /^c_[a-f0-9]{24}$/);
+  const token = body.data.cursor;
+
+  res = await call(base + '&cursor=' + token, { env: env });
+  body = await jsonOf(res);
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.data.posts.length, 1);
+  assert.equal(body.data.posts[0].text, 'Search page two post');
+  assert.equal(body.data.cursor, null);
+  assert.equal(env.calls.graphql.length, 1);
+  const gql = env.calls.graphql[0];
+  assert.equal(gql.friendly, 'SearchCometResultsPaginatedResultsQuery');
+  assert.equal(gql.docId, '30075047865515231');
+  assert.equal(gql.variables.cursor, SEARCH_CURSOR);
+  assert.equal(gql.variables.args.text, 'genshin');
+  assert.equal(gql.variables.args.experience.type, 'POSTS_TAB');
+  assert.equal(gql.variables.feedLocation, 'SEARCH');
+  assert.equal(gql.headers.get('x-fb-lsd'), 'test-lsd-token');
+  assert.equal(gql.headers.get('x-asbd-id'), '359341');
+  assert.equal(gql.headers.get('cookie'), env.FB_COOKIE);
+  assert.equal(gql.form.get('fb_dtsg'), 'test-dtsg');
+  assert.equal(gql.form.get('jazoest'), '2' + String(Array.from('test-dtsg').reduce(function (sum, ch) { return sum + ch.charCodeAt(0); }, 0)));
+
+  const mismatchQ = await call('/api/search?q=other&tab=posts&cursor=' + token, { env: env });
+  assert.equal(mismatchQ.status, 400);
+  assert.equal((await jsonOf(mismatchQ)).error.code, 'BAD_REQUEST');
+  const mismatchTab = await call('/api/search?q=genshin&tab=videos&cursor=' + token, { env: env });
+  assert.equal(mismatchTab.status, 400);
+  const missing = await call(base + '&cursor=c_000000000000000000000000', { env: env });
+  assert.equal(missing.status, 400);
+  assert.match((await jsonOf(missing)).error.message, /翻页状态已过期/);
+});
+
+test('worker: search HTML, fragment endpoints and no-JS fallback', async function () {
+  const env = makeEnv();
+  const first = await call('/api/search?q=genshin&tab=posts', { env: env });
+  const token = (await jsonOf(first)).data.cursor;
+
+  let res = await call('/search?q=genshin&tab=posts&cursor=' + token, { env: env });
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /Search page two post/);
+
+  res = await call('/search?q=genshin&tab=posts&cursor=' + token + '&fragment=1', { env: env });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('x-fb-next-cursor'), '');
+  const fragment = await res.text();
+  assert.match(fragment, /Search page two post/);
+  assert.doesNotMatch(fragment, /<html/i);
+});
+
+test('worker: profile pagination via opaque cursor and fragment', async function () {
+  const env = makeEnv();
+  let res = await call('/api/profile/wongchai.kangkeeree.7', { env: env });
+  let body = await jsonOf(res);
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.data.posts.length, 1);
+  assert.match(body.data.cursor, /^c_[a-f0-9]{24}$/);
+  const token = body.data.cursor;
+
+  res = await call('/api/profile/wongchai.kangkeeree.7?cursor=' + token, { env: env });
+  body = await jsonOf(res);
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.data.posts.length, 2);
+  assert.equal(body.data.posts[0].text, 'Profile page two post one');
+  assert.equal(body.data.posts[1].text, 'Profile page two post two');
+  assert.match(body.data.cursor, /^c_/);
+  assert.equal(env.calls.graphql.length, 1);
+  const gql = env.calls.graphql[0];
+  assert.equal(gql.friendly, 'ProfileCometTimelineFeedRefetchQuery');
+  assert.equal(gql.docId, '29561801190145173');
+  assert.equal(gql.variables.id, '1001');
+  assert.equal(gql.variables.cursor, PROFILE_CURSOR);
+  assert.equal(gql.variables.omitPinnedPost, true);
+  assert.equal(gql.variables.__relay_internal__pv__TestFlagrelayprovider, true);
+  assert.equal(gql.variables.postedBy.group, 'OWNER');
+  assert.equal(gql.headers.get('x-fb-lsd'), 'test-lsd-token');
+
+  res = await call('/u/wongchai.kangkeeree.7?cursor=' + token + '&fragment=1', { env: env });
+  assert.equal(res.status, 200);
+  const fragment = await res.text();
+  assert.match(fragment, /Profile page two post one/);
+  assert.match(fragment, /Profile page two post two/);
+  assert.match(res.headers.get('x-fb-next-cursor'), /^c_/);
+  assert.doesNotMatch(fragment, /<html/i);
+
+  res = await call('/u/wongchai.kangkeeree.7?cursor=' + token, { env: env });
+  assert.equal(res.status, 200);
+  const full = await res.text();
+  assert.match(full, /Profile page two post one/);
+  assert.match(full, /<html/i);
+});
+
+test('worker: comment pagination via opaque cursor and fragment', async function () {
+  const env = makeEnv();
+  const postPath = '/api/post?url=' + encodeURIComponent(POST_URL);
+  let res = await call(postPath, { env: env });
+  let body = await jsonOf(res);
+  assert.equal(res.status, 200);
+  assert.equal(body.data.comments.length, 1);
+  assert.equal(body.data.feedbackId, 'ZmVlZGJhY2s6dGVzdGZlZWRiYWNr');
+  assert.match(body.data.commentsCursor, /^c_[a-f0-9]{24}$/);
+  const token = body.data.commentsCursor;
+
+  res = await call('/api/post/comments?cursor=' + token, { env: env });
+  body = await jsonOf(res);
+  assert.equal(res.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.data.comments.length, 2);
+  assert.equal(body.data.comments[0].text, 'More comments loaded');
+  assert.equal(body.data.comments[1].author.name, 'Second Commenter');
+  assert.match(body.data.cursor, /^c_/);
+  assert.equal(env.calls.graphql.length, 1);
+  const gql = env.calls.graphql[0];
+  assert.equal(gql.friendly, 'CommentsListComponentsPaginationQuery');
+  assert.equal(gql.docId, '28308743072135464');
+  assert.equal(gql.variables.id, 'ZmVlZGJhY2s6dGVzdGZlZWRiYWNr');
+  assert.equal(gql.variables.commentsAfterCursor, COMMENT_CURSOR);
+  assert.equal(gql.variables.commentsAfterCount, -1);
+  assert.equal(gql.variables.feedLocation, 'POST_PERMALINK_DIALOG');
+
+  res = await call('/post/comments?cursor=' + token + '&fragment=1', { env: env });
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.match(res.headers.get('x-fb-next-cursor'), /^c_/);
+  const fragment = await res.text();
+  assert.match(fragment, /More comments loaded/);
+  assert.match(fragment, /Another loaded comment/);
+  assert.doesNotMatch(fragment, /<html/i);
+
+  res = await call('/api/post/comments?url=' + encodeURIComponent(POST_URL), { env: env });
+  assert.equal(res.status, 200);
+  body = await jsonOf(res);
+  assert.equal(body.data.comments.length, 2);
+  assert.equal(body.data.comments[0].text, 'More comments loaded');
+
+  const bad = await call('/post/comments?cursor=c_000000000000000000000000&fragment=1', { env: env });
+  assert.equal(bad.status, 400);
 });

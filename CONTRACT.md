@@ -129,6 +129,20 @@ export function renderErrorPage(status, message, extraHtml = '', opts = {})
 - `scripts/proxy-fetch.mjs`：让 Worker 内 `fetchImpl` 的出站请求走本机 HTTP 代理 `http://127.0.0.1:7897`（Clash），支持 HTTPS CONNECT、压缩响应、重定向、流/二进制、AbortSignal；`FB_PROXY_DISABLE=1` 关闭。可参考并复用 `/home/kingdove/X-Proxy/scripts/`。
 - `test/proxy-fetch.test.mjs`：node:test 验证代理通道（可连本地测试 HTTP 服务，避免依赖外网）与 dev server 基本行为。
 
+---
+
+## 翻页扩展（v1.1，2026-12-16 实现）
+
+- 数据层新增导出：`getProfilePosts(ctx, handle, { cursor })` → `{ posts, cursor }`；`getPostComments(ctx, input, { cursor })` → `{ comments, cursor, feedbackId }`。
+- 数据层原始游标：`SearchPage.cursor`、`Profile.cursor`、`Post.commentsCursor`（均为 GraphQL 原始游标字符串或 null）。Worker 层会把它换成不透明的 `c_<24hex>` token（Cache API 保存原始游标，TTL 1 小时），对浏览器/API 只暴露 token。
+- 新增字段（可选、向后兼容）：`Profile.cursor`、`SearchPage.cursor`、`Post.feedbackId`、`Post.commentsCursor`。
+- Worker 新增/扩展路由：
+  - `GET /api/search?q=&tab=&cursor=<token>`、`GET /api/profile/<handle>?cursor=<token>`
+  - `GET /api/post/comments?cursor=<token>` 或 `?url=<FB链接>` → `{ ok:true, data:{ comments, cursor } }`
+  - HTML 片段（响应头 `X-FB-Next-Cursor`）：`/search?...&cursor=<token>&fragment=1`、`/u/<handle>?cursor=<token>&fragment=1`、`/post?...&comments_after=<token>&fragment=1`、`/post/comments?cursor=<token>&fragment=1`
+- 页面层新增导出：`renderSearchResultsFragment(searchPage, opts)`、`renderProfilePostsFragment(posts, opts)`、`renderCommentItems(comments, opts)`。
+- GraphQL 查询名/持久化 ID 与变量说明见 `research/pagination.md`。
+
 ## 验证与上线（Lead 负责）
 
 - 本地：`npm test` 全绿；通过 127.0.0.1:7897 真实抓取目标帖子、搜索、主页；浏览器截图自查。

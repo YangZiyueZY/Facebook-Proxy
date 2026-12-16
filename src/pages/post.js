@@ -615,8 +615,26 @@ function renderCommentThread(comment, lang) {
   return '<div class="comment-thread">' + root + repliesHtml + "</div>";
 }
 
-/** 评论区：标题 + 数量 + 卡片；空状态。回复只渲染一层。 */
-export function renderCommentsSection(comments, stats, lang) {
+/** 评论条目（可追加片段）：与评论区卡片内的条目/回复结构一致；不含外层 section/标题/卡片。 */
+export function renderCommentItems(comments, options = {}) {
+  const lang = normalizeUiLang(options && typeof options === "object" ? options.lang : options);
+  return asArray(comments)
+    .filter(function (c) {
+      return c && typeof c === "object";
+    })
+    .map(function (c) {
+      return renderCommentThread(c, lang);
+    })
+    .filter(Boolean)
+    .join("");
+}
+
+/**
+ * 评论区：标题 + 数量 + 卡片；空状态；回复只渲染一层。
+ * options.cursor 非空时在卡片后输出“加载更多评论”按钮（JS 渐进增强；
+ * 无 JS 时通过 noscript 隐藏，不出现不可用按钮）。
+ */
+export function renderCommentsSection(comments, stats, lang, options = {}) {
   const l = normalizeUiLang(lang);
   const list = asArray(comments).filter(function (c) {
     return c && typeof c === "object";
@@ -627,19 +645,26 @@ export function renderCommentsSection(comments, stats, lang) {
   const countHtml = countText !== null
     ? '<span class="section-count">' + escapeHtml(t(l, "post.commentsSummary", { count: countText })) + "</span>"
     : "";
-  const threads = list
-    .map(function (c) {
-      return renderCommentThread(c, l);
-    })
-    .filter(Boolean);
+  const itemsHtml = renderCommentItems(list, { lang: l });
   const emptyHtml =
     '<div class="empty"><p class="empty-title">' + escapeHtml(t(l, "post.commentsEmptyTitle")) +
     '</p><p class="empty-text">' + escapeHtml(t(l, "post.commentsEmptyText")) + "</p></div>";
-  const bodyHtml = threads.length ? threads.join("") : emptyHtml;
+  const bodyHtml = itemsHtml || emptyHtml;
+  const cursor = firstText(options && typeof options === "object" ? options.cursor : "");
+  const moreHtml = cursor
+    ? '<noscript><style>.comments-more{display:none!important}</style></noscript>' +
+      '<div class="load-more comments-more" data-more-wrap data-more-kind="comments">' +
+      '<button type="button" data-more-control data-cursor="' + escapeAttr(cursor) + '">' +
+      escapeHtml(t(l, "post.commentsMore")) + "</button>" +
+      '<p class="load-more-error" data-more-error role="status" aria-live="polite" hidden></p>' +
+      "</div>"
+    : "";
   return (
     '<section class="comments-section" aria-labelledby="comments-heading">' +
     '<h2 class="section-head" id="comments-heading">' + escapeHtml(t(l, "post.commentsHeading")) + countHtml + "</h2>" +
-    '<div class="card comments-list">' + bodyHtml + "</div></section>"
+    '<div class="card comments-list" data-comments-list>' + bodyHtml + "</div>" +
+    moreHtml +
+    "</section>"
   );
 }
 

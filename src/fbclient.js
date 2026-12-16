@@ -4,6 +4,26 @@
 const DEFAULT_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
+// Persisted-query IDs observed from the logged-in web client (2026-12-16).
+// They can be overridden through env vars if Facebook rotates them.
+const GRAPHQL_URL = 'https://www.facebook.com/api/graphql/';
+const GRAPHQL_ASBD_ID = '359341';
+const SEARCH_PAGINATION_QUERY = 'SearchCometResultsPaginatedResultsQuery';
+const SEARCH_PAGINATION_DOC_ID = '30075047865515231';
+const PROFILE_PAGINATION_QUERY = 'ProfileCometTimelineFeedRefetchQuery';
+const PROFILE_PAGINATION_DOC_ID = '29561801190145173';
+const COMMENTS_PAGINATION_QUERY = 'CommentsListComponentsPaginationQuery';
+const COMMENTS_PAGINATION_DOC_ID = '28308743072135464';
+const PROFILE_CURSOR_PREFIX = 'Cg8Ob3JnYW5pY19jdXJzb3I';
+
+const SEARCH_PAGINATION_EXTRA_VARS = {
+  feedLocation: 'SEARCH',
+  focusCommentID: null,
+  locale: null,
+  privacySelectorRenderLocation: 'COMET_STREAM',
+  referringStoryRenderLocation: null
+};
+
 export const SEARCH_TABS = ['top', 'posts', 'people', 'pages', 'groups', 'videos'];
 
 export class FBError extends Error {
@@ -1162,6 +1182,8 @@ function buildPost(rawNode, env, options) {
   const statsInfo = extractStats(story, outer);
   const comments = opts.includeComments ? extractComments(story, outer, env) : [];
   if (statsInfo.stats.comments === null && opts.includeComments) statsInfo.stats.comments = comments.length || null;
+  const feedbackId = opts.includeComments ? extractFeedbackId(story, outer) : null;
+  const commentsCursor = opts.includeComments ? extractCommentsCursor(story, outer) : null;
   const time = firstPresentNumber(
     outer.creation_time, story.creation_time,
     story.comet_sections && story.comet_sections.timestamp && story.comet_sections.timestamp.story && story.comet_sections.timestamp.story.creation_time,
@@ -1181,6 +1203,8 @@ function buildPost(rawNode, env, options) {
     media: mediaInfo.media,
     link: mediaInfo.link,
     comments: comments,
+    feedbackId: feedbackId,
+    commentsCursor: commentsCursor,
     shared: null
   };
   if (depth < 1) {
@@ -1257,6 +1281,8 @@ function postFromMeta(meta, finalUrl) {
     media: image ? [{ type: 'photo', src: image, poster: null, width: null, height: null, alt: normalizeAlt(meta['og:image:alt'] || '') }] : [],
     link: null,
     comments: [],
+    feedbackId: null,
+    commentsCursor: null,
     shared: null
   };
 }
@@ -1338,19 +1364,8 @@ export function parsePostHtml(html, finalUrl, env) {
 }
 
 export async function getPost(ctx, input) {
-  const args = input || {};
-  let target = '';
-  if (args.shareCode) {
-    const code = String(args.shareCode).trim();
-    if (!/^[A-Za-z0-9_-]+$/.test(code)) throw new FBError(400, 'BAD_REQUEST', '无效的分享短码');
-    target = 'https://www.facebook.com/share/p/' + encodeURIComponent(code) + '/';
-  } else if (args.url) {
-    target = normalizeFacebookUrl(args.url);
-  } else {
-    throw new FBError(400, 'BAD_REQUEST', '缺少 Facebook 帖子链接');
-  }
-  const result = await fetchHtml(ctx, target, { cookie: true });
-  return parsePostHtml(result.html, result.finalUrl, ctx.env || {});
+  const loaded = await loadPostPage(ctx, input);
+  return loaded.post;
 }
 
 function stripSiteSuffix(title) {
@@ -1636,7 +1651,8 @@ export function parseProfileHtml(html, finalUrl, env, options) {
   }
   if (!user.name) user.name = firstString(meta['og:title'], meta.title, 'Facebook');
   const photos = collectProfilePhotos(roots);
-  return { user: user, posts: posts, photos: photos };
+  const cursor = extractProfileTimelineCursor(roots);
+  return { user: user, posts: posts, photos: photos, cursor: cursor || null };
 }
 
 export async function getProfile(ctx, handle) {
@@ -1732,18 +1748,12 @@ function visitSearchValue(value, role, state, env) {
 
 export function parseSearchHtml(html, tab, env, query) {
   const roots = parseJsonScripts(html, ['serpResponse']);
-  const state = { posts: [], profiles: [], postKeys: new Set(), profileKeys: new Set() };
+  const state = createSearchState();
   let sawSerp = false;
   for (const root of roots) {
     walkObjects(root, function (o) {
-      const serp = o.serpResponse;
-      if (serp && typeof serp === 'object' && serp.results && Array.isArray(serp.results.edges)) {
-        sawSerp = true;
-        for (const edge of serp.results.edges) {
-          if (!edge) continue;
-          const role = edge.node && edge.node.role ? edge.node.role : '';
-          if (edge.rendering_strategy) visitSearchValue(edge.rendering_strategy, role, state, env);
-        }
+      if (o.serpResponse && typeof o.serpResponse === 'object' && o.serpResponse.results) {
+        if (addSearchSerpResults(o.serpResponse, state, env)) sawSerp = true;
         return true;
       }
       return false;
@@ -1758,7 +1768,7 @@ export function parseSearchHtml(html, tab, env, query) {
     tab: tab,
     posts: state.posts,
     profiles: state.profiles,
-    cursor: null
+    cursor: state.hasMore ? state.cursor : null
   };
 }
 
@@ -1783,5 +1793,585 @@ export async function search(ctx, query, options) {
   if (result.loggedOut || looksLikeLogin(result.html, result.finalUrl)) {
     throw new FBError(401, 'AUTH_REQUIRED', 'Facebook 登录 Cookie 无效或已过期，请更新 FB_COOKIE', true);
   }
-  return parseSearchHtml(result.html, tab, ctx.env || {}, q);
+  const env = ctx.env || {};
+  const initialPage = parseSearchHtml(result.html, tab, env, q);
+  const cursor = String(opts.cursor || '');
+  if (!cursor) return initialPage;
+  const auth = extractPageAuth(result.html, env);
+  const initialVars = extractQueryPreloaderVariables(result.html, 'SearchCometResultsInitialResultsQuery');
+  if (!initialVars) throw new FBError(502, 'UPSTREAM_ERROR', '无法从搜索页提取翻页参数，页面结构可能已变化');
+  const variables = searchPaginationVariables(initialVars, cursor);
+  const gql = await postFacebookGraphql(ctx, auth, {
+    queryName: SEARCH_PAGINATION_QUERY,
+    docId: env.FB_SEARCH_DOC_ID || SEARCH_PAGINATION_DOC_ID,
+    variables: variables,
+    referer: target
+  });
+  return parseSearchParts(gql.parts, tab, env, q);
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Pagination via Facebook's persisted GraphQL queries                  */
+/* ------------------------------------------------------------------ */
+
+function cookieValue(cookieHeader, name) {
+  const parts = String(cookieHeader || '').split(';');
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.indexOf(name + '=') === 0) {
+      return trimmed.slice(name.length + 1).replace(/[\r\n]+/g, ' ').trim();
+    }
+  }
+  return '';
+}
+
+function stripForLoopPrefix(text) {
+  let value = String(text == null ? '' : text).trim();
+  if (value.indexOf('for (;;);') === 0) return value.slice(9).trim();
+  if (value.indexOf('for(;;);') === 0) return value.slice(8).trim();
+  return value;
+}
+
+function extractBalancedJson(text, start) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text.charAt(i);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+function parseJsonStreamParts(text) {
+  const source = stripForLoopPrefix(text);
+  const parts = [];
+  let cursor = 0;
+  while (cursor < source.length && parts.length < 40) {
+    const ch = source.charAt(cursor);
+    if (ch === ' ' || ch === '\n' || ch === '\r' || ch === '\t') { cursor += 1; continue; }
+    if (ch !== '{') {
+      const next = source.indexOf('{', cursor);
+      if (next === -1) break;
+      cursor = next;
+    }
+    const raw = extractBalancedJson(source, cursor);
+    if (!raw) break;
+    try { parts.push(JSON.parse(raw)); } catch (err) { break; }
+    cursor += raw.length;
+  }
+  return parts;
+}
+
+function tokenValuesAfter(html, marker) {
+  const out = [];
+  const source = String(html || '');
+  let from = 0;
+  while (true) {
+    const index = source.indexOf(marker, from);
+    if (index === -1) break;
+    const start = index + marker.length;
+    const end = source.indexOf('"', start);
+    if (end === -1) break;
+    const value = source.slice(start, end);
+    if (value && out.indexOf(value) === -1) out.push(value);
+    from = end + 1;
+  }
+  return out;
+}
+
+function firstRegexGroup(text, regex) {
+  const match = regex.exec(String(text || ''));
+  return match ? match[1] : '';
+}
+
+function extractPageAuth(html, env) {
+  const source = String(html || '');
+  const cookieHeader = normalizeCookie(env && env.FB_COOKIE);
+  const dtsgList = tokenValuesAfter(source, '["DTSGInitialData",[],{"token":"');
+  const lsdList = tokenValuesAfter(source, '["LSD",[],{"token":"');
+  const dtsg = dtsgList[0] || '';
+  let sum = 0;
+  for (let i = 0; i < dtsg.length; i += 1) sum += dtsg.charCodeAt(i);
+  const jazoest = dtsg ? '2' + String(sum) : '';
+  let efPage = '';
+  const efRe = /"ef_page":"([^"]+)"/g;
+  let efMatch = null;
+  while ((efMatch = efRe.exec(source))) {
+    if (efMatch[1] && efMatch[1] !== 'null') { efPage = efMatch[1]; break; }
+  }
+  const rev = firstRegexGroup(source, /"server_revision":([0-9]+)/) || firstRegexGroup(source, /"__rev":([0-9]+)/);
+  const spinR = firstRegexGroup(source, /"__spin_r":([0-9]+)/) || rev;
+  return {
+    cUser: cookieValue(cookieHeader, 'c_user'),
+    dtsg: dtsg,
+    jazoest: jazoest,
+    lsdList: lsdList,
+    lsd: lsdList[0] || '',
+    haste: firstRegexGroup(source, /"haste_session":"([^"]+)"/),
+    hsi: firstRegexGroup(source, /"hsi":"([^"]+)"/),
+    rev: rev,
+    spinR: spinR,
+    spinT: firstRegexGroup(source, /"__spin_t":([0-9]+)/),
+    spinB: firstRegexGroup(source, /"__spin_b":"([^"]+)"/) || 'trunk',
+    efPage: efPage
+  };
+}
+
+function extractQueryPreloaderVariables(html, queryName) {
+  const source = String(html || '');
+  const needle = '"queryName":"' + queryName + '"';
+  let from = 0;
+  while (true) {
+    const index = source.indexOf(needle, from);
+    if (index === -1) break;
+    const varKey = source.lastIndexOf('"variables":', index);
+    if (varKey !== -1 && index - varKey < 80000) {
+      const brace = source.indexOf('{', varKey);
+      if (brace !== -1 && brace < index) {
+        const raw = extractBalancedJson(source, brace);
+        if (raw) {
+          try { return JSON.parse(raw); } catch (err) { /* try the next occurrence */ }
+        }
+      }
+    }
+    from = index + needle.length;
+  }
+  return null;
+}
+
+function graphqlErrorFromParts(parts) {
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue;
+    if (part.error === undefined && !part.errorSummary && !(Array.isArray(part.errors) && part.errors.length)) continue;
+    const pieces = [];
+    if (part.error !== undefined) pieces.push('error ' + String(part.error));
+    if (part.errorSummary) pieces.push(String(part.errorSummary));
+    if (part.errorDescription) pieces.push(String(part.errorDescription));
+    if (Array.isArray(part.errors)) {
+      for (const item of part.errors.slice(0, 2)) {
+        if (item && item.message) pieces.push(String(item.message));
+        else if (typeof item === 'string') pieces.push(item);
+      }
+    }
+    return {
+      code: part.error !== undefined ? Number(part.error) : null,
+      message: pieces.join(' / ').slice(0, 300) || 'GraphQL error'
+    };
+  }
+  return null;
+}
+
+function randomBase36(length) {
+  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let out = '';
+  for (let i = 0; i < length; i += 1) out += chars.charAt(Math.floor(Math.random() * chars.length));
+  return out;
+}
+
+async function postFacebookGraphql(ctx, auth, options) {
+  if (!auth || !auth.dtsg || !auth.lsdList || !auth.lsdList.length) {
+    throw new FBError(502, 'UPSTREAM_ERROR', '无法从 Facebook 页面提取 GraphQL 凭据，页面结构可能已变化');
+  }
+  const env = ctx.env || {};
+  const fetchImpl = typeof ctx.fetchImpl === 'function' ? ctx.fetchImpl : fetch;
+  const candidates = auth.lsdList;
+  let lastError = null;
+  for (let attempt = 0; attempt < candidates.length; attempt += 1) {
+    const lsd = candidates[attempt];
+    const form = new URLSearchParams();
+    form.set('av', auth.cUser);
+    form.set('__aaid', '0');
+    form.set('__user', auth.cUser);
+    form.set('__a', '1');
+    form.set('__req', '1' + randomBase36(1));
+    if (auth.haste) form.set('__hs', auth.haste);
+    form.set('dpr', '3');
+    form.set('__ccg', 'EXCELLENT');
+    if (auth.rev) form.set('__rev', auth.rev);
+    form.set('__s', randomBase36(6) + ':' + randomBase36(6) + ':' + randomBase36(6));
+    if (auth.hsi) form.set('__hsi', auth.hsi);
+    form.set('__comet_req', '15');
+    form.set('fb_dtsg', auth.dtsg);
+    form.set('jazoest', auth.jazoest);
+    form.set('lsd', lsd);
+    if (auth.spinR) form.set('__spin_r', auth.spinR);
+    form.set('__spin_b', auth.spinB || 'trunk');
+    if (auth.spinT) form.set('__spin_t', auth.spinT);
+    if (auth.efPage) form.set('__crn', 'comet.fbweb.' + auth.efPage);
+    form.set('fb_api_caller_class', 'RelayModern');
+    form.set('fb_api_req_friendly_name', options.queryName);
+    form.set('server_timestamps', 'true');
+    form.set('variables', JSON.stringify(options.variables));
+    form.set('doc_id', String(options.docId));
+
+    const headers = {
+      'user-agent': (env && env.FB_USER_AGENT) || DEFAULT_UA,
+      accept: '*/*',
+      'accept-language': 'en-US,en;q=0.9',
+      'content-type': 'application/x-www-form-urlencoded',
+      origin: 'https://www.facebook.com',
+      referer: options.referer || 'https://www.facebook.com/',
+      'x-fb-lsd': lsd,
+      'x-asbd-id': GRAPHQL_ASBD_ID,
+      'x-fb-friendly-name': options.queryName,
+      'sec-fetch-dest': 'empty',
+      'sec-fetch-mode': 'cors',
+      'sec-fetch-site': 'same-origin',
+      cookie: normalizeCookie(env.FB_COOKIE)
+    };
+
+    let response = null;
+    try {
+      response = await fetchImpl(GRAPHQL_URL, { method: 'POST', headers: headers, body: form.toString(), redirect: 'manual', signal: makeTimeout(25000) });
+    } catch (err) {
+      throw mapFetchError(err);
+    }
+    let text = '';
+    try { text = await response.text(); } catch (err) { throw new FBError(502, 'UPSTREAM_ERROR', '读取 Facebook GraphQL 响应失败'); }
+    if (response.status === 401 || response.status === 403) {
+      throw new FBError(401, 'AUTH_REQUIRED', 'Facebook GraphQL 需要登录，登录 Cookie 可能已失效', true);
+    }
+    if (response.status === 429) throw new FBError(429, 'RATE_LIMITED', 'Facebook 请求过于频繁，请稍后再试');
+    if (response.status !== 200) throw new FBError(502, 'UPSTREAM_ERROR', 'Facebook GraphQL 返回错误（HTTP ' + response.status + '）');
+    const parts = parseJsonStreamParts(text);
+    if (!parts.length) throw new FBError(502, 'UPSTREAM_ERROR', 'Facebook GraphQL 响应无法解析');
+    const errorInfo = graphqlErrorFromParts(parts);
+    if (!errorInfo) return { parts: parts, lsd: lsd, raw: text };
+    lastError = errorInfo;
+    if ((errorInfo.code === 1357032 || errorInfo.code === 1357054) && attempt < candidates.length - 1) continue;
+    throw new FBError(502, 'UPSTREAM_ERROR', 'Facebook GraphQL 请求失败（' + errorInfo.message + '）');
+  }
+  throw new FBError(502, 'UPSTREAM_ERROR', 'Facebook GraphQL 请求失败（' + (lastError ? lastError.message : '无可用 LSD 令牌') + '）');
+}
+
+/* ----------------------------- search ----------------------------- */
+
+function createSearchState() {
+  return { posts: [], profiles: [], postKeys: new Set(), profileKeys: new Set(), cursor: null, hasMore: false };
+}
+
+function addSearchSerpResults(serp, state, env) {
+  if (!serp || typeof serp !== 'object') return false;
+  const results = serp.results;
+  if (!results || typeof results !== 'object') return false;
+  if (Array.isArray(results.edges)) {
+    for (const edge of results.edges) {
+      if (!edge) continue;
+      const role = edge.node && edge.node.role ? edge.node.role : '';
+      if (edge.rendering_strategy) visitSearchValue(edge.rendering_strategy, role, state, env);
+    }
+  }
+  if (results.page_info && typeof results.page_info === 'object') {
+    const pageInfo = results.page_info;
+    if (pageInfo.end_cursor) state.cursor = String(pageInfo.end_cursor);
+    state.hasMore = Boolean(pageInfo.has_next_page);
+    if (!state.hasMore) state.cursor = null;
+  }
+  return true;
+}
+
+function searchPaginationVariables(initialVars, cursor) {
+  const source = initialVars && typeof initialVars === 'object' ? initialVars : {};
+  const vars = {};
+  for (const key of Object.keys(source)) {
+    if (key !== 'cursor') vars[key] = source[key];
+  }
+  for (const key of Object.keys(SEARCH_PAGINATION_EXTRA_VARS)) {
+    if (!(key in vars)) vars[key] = SEARCH_PAGINATION_EXTRA_VARS[key];
+  }
+  vars.count = 5;
+  vars.allow_streaming = false;
+  vars.cursor = cursor;
+  return vars;
+}
+
+function parseSearchParts(parts, tab, env, query) {
+  const state = createSearchState();
+  let sawSerp = false;
+  for (const part of parts) {
+    if (!part || !part.data || typeof part.data !== 'object') continue;
+    walkObjects(part.data, function (o) {
+      if (o.serpResponse && typeof o.serpResponse === 'object') {
+        if (addSearchSerpResults(o.serpResponse, state, env)) sawSerp = true;
+        return true;
+      }
+      return false;
+    });
+  }
+  if (!sawSerp) throw new FBError(502, 'UPSTREAM_ERROR', '无法解析 Facebook 搜索翻页响应，页面结构可能已变化');
+  return {
+    query: String(query || ''),
+    tab: tab,
+    posts: state.posts,
+    profiles: state.profiles,
+    cursor: state.hasMore ? state.cursor : null
+  };
+}
+
+/* ----------------------------- profile ---------------------------- */
+
+function extractProfileTimelineCursor(roots) {
+  let found = null;
+  for (const root of roots) {
+    walkObjects(root, function (o) {
+      if (found) return true;
+      const pageInfo = o.page_info;
+      if (pageInfo && typeof pageInfo === 'object' && pageInfo.end_cursor && pageInfo.has_next_page !== false &&
+          String(pageInfo.end_cursor).indexOf(PROFILE_CURSOR_PREFIX) === 0) {
+        found = String(pageInfo.end_cursor);
+        return true;
+      }
+      return false;
+    });
+    if (found) break;
+  }
+  return found;
+}
+
+function profilePaginationVariables(initialVars, id, cursor) {
+  const vars = {
+    afterTime: null,
+    beforeTime: null,
+    count: 3,
+    cursor: cursor,
+    feedLocation: 'TIMELINE',
+    feedbackSource: 0,
+    focusCommentID: null,
+    memorializedSplitTimeFilter: null,
+    omitPinnedPost: true,
+    postedBy: initialVars && initialVars.postedBy ? initialVars.postedBy : { group: 'OWNER' },
+    privacy: null,
+    privacySelectorRenderLocation: 'COMET_STREAM',
+    referringStoryRenderLocation: null,
+    renderLocation: 'timeline',
+    run_with_continuation_key: true,
+    scale: 3,
+    stream_count: 1,
+    taggedInOnly: null,
+    trackingCode: null,
+    useDefaultActor: false,
+    id: String(id)
+  };
+  if (initialVars && typeof initialVars === 'object') {
+    for (const key of Object.keys(initialVars)) {
+      if (key.indexOf('__relay_internal__pv__') === 0 && !(key in vars)) vars[key] = initialVars[key];
+    }
+  }
+  return vars;
+}
+
+function parseProfileTimelineParts(parts, env) {
+  const nodes = [];
+  let nextCursor = null;
+  let hasMore = false;
+  for (const part of parts) {
+    if (!part || !part.data || typeof part.data !== 'object') continue;
+    const data = part.data;
+    if (data.page_info && typeof data.page_info === 'object') {
+      if (data.page_info.end_cursor) nextCursor = String(data.page_info.end_cursor);
+      hasMore = Boolean(data.page_info.has_next_page);
+    }
+    const node = data.node;
+    if (node && typeof node === 'object') {
+      if (node.timeline_list_feed_units && Array.isArray(node.timeline_list_feed_units.edges)) {
+        for (const edge of node.timeline_list_feed_units.edges) {
+          if (edge && edge.node && typeof edge.node === 'object') nodes.push(edge.node);
+        }
+        const pageInfo = node.timeline_list_feed_units.page_info;
+        if (pageInfo && typeof pageInfo === 'object') {
+          if (pageInfo.end_cursor) nextCursor = String(pageInfo.end_cursor);
+          hasMore = Boolean(pageInfo.has_next_page);
+        }
+      } else if (node.post_id && node.comet_sections) {
+        nodes.push(node);
+      }
+    }
+    if (data.timeline_list_feed_units && Array.isArray(data.timeline_list_feed_units.edges)) {
+      for (const edge of data.timeline_list_feed_units.edges) {
+        if (edge && edge.node && typeof edge.node === 'object') nodes.push(edge.node);
+      }
+    }
+  }
+  const posts = buildProfilePosts(nodes, env);
+  return { posts: posts, cursor: hasMore ? nextCursor : null };
+}
+
+export async function getProfilePosts(ctx, handle, options) {
+  const opts = options || {};
+  const cursor = String(opts.cursor || '');
+  if (!cursor) throw new FBError(400, 'BAD_REQUEST', '缺少主页翻页游标');
+  const env = ctx.env || {};
+  const cleanHandle = String(handle == null ? '' : handle).trim().replace(/^\/+|\/+$/g, '');
+  const target = profileUrlFromHandle(cleanHandle);
+  const result = await fetchHtml(ctx, target, { cookie: true });
+  const profile = parseProfileHtml(result.html, result.finalUrl, env, { handle: cleanHandle });
+  const userId = profile.user && profile.user.id ? String(profile.user.id) : '';
+  if (!userId) throw new FBError(502, 'UPSTREAM_ERROR', '无法从主页页面读取用户 ID');
+  const auth = extractPageAuth(result.html, env);
+  const initialVars = extractQueryPreloaderVariables(result.html, 'ProfileCometTimelineFeedQuery') || {};
+  const variables = profilePaginationVariables(initialVars, userId, cursor);
+  const gql = await postFacebookGraphql(ctx, auth, {
+    queryName: PROFILE_PAGINATION_QUERY,
+    docId: env.FB_PROFILE_DOC_ID || PROFILE_PAGINATION_DOC_ID,
+    variables: variables,
+    referer: result.finalUrl || target
+  });
+  return parseProfileTimelineParts(gql.parts, env);
+}
+
+/* ----------------------------- comments --------------------------- */
+
+function extractFeedbackId(story, outer) {
+  const direct = [outer && outer.feedback && outer.feedback.id, story && story.feedback && story.feedback.id];
+  for (const value of direct) {
+    if (typeof value === 'string' && value.indexOf('ZmVlZGJhY2s6') === 0) return value;
+  }
+  const roots = feedbackRoots(story, outer);
+  let found = null;
+  for (const root of roots) {
+    walkObjects(root, function (o) {
+      if (found) return true;
+      if (typeof o.id === 'string' && o.id.indexOf('ZmVlZGJhY2s6') === 0) { found = o.id; return true; }
+      return false;
+    });
+    if (found) return found;
+  }
+  return null;
+}
+
+function extractCommentsCursor(story, outer) {
+  const roots = feedbackRoots(story, outer);
+  let best = null;
+  for (const root of roots) {
+    walkObjects(root, function (o) {
+      const candidates = [];
+      if (o.comment_rendering_instance_for_feed_location && o.comment_rendering_instance_for_feed_location.comments) {
+        candidates.push(o.comment_rendering_instance_for_feed_location.comments);
+      }
+      if (o.top_level_comments && Array.isArray(o.top_level_comments.edges) && o.top_level_comments.page_info) {
+        candidates.push(o.top_level_comments);
+      }
+      if (o.comments && Array.isArray(o.comments.edges) && o.comments.page_info) candidates.push(o.comments);
+      for (const comments of candidates) {
+        const pageInfo = comments.page_info;
+        if (!pageInfo || typeof pageInfo !== 'object') continue;
+        if (!pageInfo.end_cursor || pageInfo.has_next_page === false) continue;
+        const total = typeof comments.total_count === 'number' ? comments.total_count : 0;
+        if (!best || total > best.total) best = { total: total, cursor: String(pageInfo.end_cursor) };
+      }
+      return false;
+    });
+  }
+  return best ? best.cursor : null;
+}
+
+function commentsPaginationVariables(feedbackId, cursor) {
+  return {
+    commentsAfterCount: -1,
+    commentsAfterCursor: cursor,
+    commentsBeforeCount: null,
+    commentsBeforeCursor: null,
+    commentsIntentToken: null,
+    feedLocation: 'POST_PERMALINK_DIALOG',
+    focusCommentID: null,
+    scale: 3,
+    targetDialect: null,
+    useDefaultActor: false,
+    id: feedbackId,
+    __relay_internal__pv__CometUFICommentAutoTranslationTyperelayprovider: 'AUTO_TRANSLATE',
+    __relay_internal__pv__IsWorkUserrelayprovider: false,
+    __relay_internal__pv__CometUFICommentAvatarStickerAnimatedImagerelayprovider: false,
+    __relay_internal__pv__CometUFICommentActionLinksRewriteEnabledrelayprovider: true,
+    __relay_internal__pv__CometUFICommentActionLinkStableIDsrelayprovider: false,
+    __relay_internal__pv__ShowWorkplaceAgentAttributionrelayprovider: false
+  };
+}
+
+function parseCommentsParts(parts, env) {
+  const state = { comments: [], seen: new Set(), cursor: null, hasMore: false };
+  const consume = function (comments) {
+    if (!comments || typeof comments !== 'object') return;
+    if (Array.isArray(comments.edges)) {
+      for (const edge of comments.edges) {
+        const comment = parseComment(edge && edge.node, env, 0);
+        if (!comment) continue;
+        const key = comment.id || (comment.author.name + '|' + comment.createdAt + '|' + comment.text);
+        if (state.seen.has(key)) continue;
+        state.seen.add(key);
+        state.comments.push(comment);
+      }
+    }
+    const pageInfo = comments.page_info;
+    if (pageInfo && typeof pageInfo === 'object') {
+      if (pageInfo.end_cursor) state.cursor = String(pageInfo.end_cursor);
+      state.hasMore = Boolean(pageInfo.has_next_page);
+    }
+  };
+  for (const part of parts) {
+    if (!part || !part.data || typeof part.data !== 'object') continue;
+    walkObjects(part.data, function (o) {
+      if (o.comment_rendering_instance_for_feed_location && o.comment_rendering_instance_for_feed_location.comments) {
+        consume(o.comment_rendering_instance_for_feed_location.comments);
+        return true;
+      }
+      if (o.comments && Array.isArray(o.comments.edges) && o.comments.page_info && o.comments.total_count !== undefined) {
+        consume(o.comments);
+        return true;
+      }
+      return false;
+    });
+  }
+  return { comments: state.comments, cursor: state.hasMore ? state.cursor : null };
+}
+
+function resolvePostTarget(input) {
+  const args = input || {};
+  if (args.shareCode) {
+    const code = String(args.shareCode).trim();
+    if (!/^[A-Za-z0-9_-]+$/.test(code)) throw new FBError(400, 'BAD_REQUEST', '无效的分享短码');
+    return 'https://www.facebook.com/share/p/' + encodeURIComponent(code) + '/';
+  }
+  if (args.url) return normalizeFacebookUrl(args.url);
+  throw new FBError(400, 'BAD_REQUEST', '缺少 Facebook 帖子链接');
+}
+
+async function loadPostPage(ctx, input) {
+  const target = resolvePostTarget(input);
+  const result = await fetchHtml(ctx, target, { cookie: true });
+  const post = parsePostHtml(result.html, result.finalUrl, ctx.env || {});
+  return { target: target, result: result, post: post };
+}
+
+export async function getPostComments(ctx, input, options) {
+  const opts = options || {};
+  const env = ctx.env || {};
+  const loaded = await loadPostPage(ctx, input);
+  const post = loaded.post;
+  const feedbackId = post.feedbackId || '';
+  if (!feedbackId) throw new FBError(502, 'UPSTREAM_ERROR', '无法定位该帖子的评论 ID，不能继续加载评论');
+  const cursor = String(opts.cursor || post.commentsCursor || '');
+  if (!cursor) throw new FBError(400, 'BAD_REQUEST', '没有更多评论可加载');
+  const auth = extractPageAuth(loaded.result.html, env);
+  const variables = commentsPaginationVariables(feedbackId, cursor);
+  const gql = await postFacebookGraphql(ctx, auth, {
+    queryName: COMMENTS_PAGINATION_QUERY,
+    docId: env.FB_COMMENTS_DOC_ID || COMMENTS_PAGINATION_DOC_ID,
+    variables: variables,
+    referer: loaded.result.finalUrl || loaded.target
+  });
+  const parsed = parseCommentsParts(gql.parts, env);
+  return { comments: parsed.comments, cursor: parsed.cursor || null, feedbackId: feedbackId };
 }

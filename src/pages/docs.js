@@ -102,18 +102,20 @@ export function renderDocsPage(options = {}) {
   /* ---------- 概览 ---------- */
   const htmlRoutes = [
     ["GET /", L("首页：搜索与粘贴链接直达（HTML）", "Home: search and open by link (HTML)")],
-    ["GET /post?url=", L("帖子详情页（SSR：多图/视频/评论/引用帖/外链卡）", "Post detail page (SSR: photos/video/comments/shared post/link card)")],
+    ["GET /post?url=<fb>&comments_after=<token>[&fragment=1]", L("帖子详情页（SSR：多图/视频/评论/引用帖/外链卡）；comments_after 为评论游标，fragment=1 时仅返回评论条目片段", "Post detail page (SSR: photos/video/comments/shared post/link card); comments_after is the comments cursor; with fragment=1 returns only comment item fragments")],
     ["GET /p/<code>", L("分享短码对应的帖子页", "Post page for a share code")],
-    ["GET /u/<handle>", L("主页头部、相册与初始时间线", "Profile header, photos and initial timeline")],
-    ["GET /search?q=&tab=", L("搜索结果页；tab 取 top / posts / people / pages / groups / videos", "Search results; tab is top / posts / people / pages / groups / videos")],
+    ["GET /post/comments?cursor=<token>&fragment=1", L("评论条目片段（追加到评论区，不返回完整页面）", "Comment item fragment (appended to the comments list; not a full page)")],
+    ["GET /u/<handle>[?cursor=<token>&fragment=1]", L("主页头部、相册与时间线；cursor 加载下一页，fragment=1 仅返回帖子卡片片段", "Profile header, photos and timeline; cursor loads the next page, fragment=1 returns only post card fragments")],
+    ["GET /search?q=&tab=[&cursor=<token>][&fragment=1]", L("搜索结果页；tab 取 top / posts / people / pages / groups / videos；cursor 翻页，fragment=1 仅返回结果卡片/人物条目片段", "Search results; tab is top / posts / people / pages / groups / videos; cursor paginates, fragment=1 returns only result card / people item fragments")],
     ["GET /docs", L("本文档", "This documentation")],
     ["GET /settings?lang=zh|en&back=/…", L("写入语言 Cookie fbp_lang 后 302 回到站内 back", "Set the fbp_lang cookie and 302 back to a site-relative path")],
   ];
   const dataRoutes = [
-    ["GET /api/post?url=", L("帖子 JSON（data 为 Post）", "Post JSON (data is a Post)")],
+    ["GET /api/post?url=", L("帖子 JSON（data 为 Post，含 commentsCursor 与 feedbackId）", "Post JSON (data is a Post, including commentsCursor and feedbackId)")],
     ["GET /api/p/<code>", L("分享短码帖子 JSON（data 为 Post）", "Share-code post JSON (data is a Post)")],
-    ["GET /api/profile/<handle>", L("主页 JSON（data 为 Profile）", "Profile JSON (data is a Profile)")],
-    ["GET /api/search?q=&tab=", L("搜索 JSON（data 为 SearchPage）", "Search JSON (data is a SearchPage)")],
+    ["GET /api/post/comments?cursor=<token>", L("评论分页 JSON（也支持 ?url=<fb> 取首批评论）；data 为 { comments, cursor }", "Comment pagination JSON (also supports ?url=<fb> for the first batch); data is { comments, cursor }")],
+    ["GET /api/profile/<handle>[&cursor=<token>]", L("主页 JSON（data 为 Profile；cursor 加载下一页时间线）", "Profile JSON (data is a Profile; cursor loads the next timeline page)")],
+    ["GET /api/search?q=&tab=[&cursor=<token>]", L("搜索 JSON（data 为 SearchPage；cursor 加载下一页）", "Search JSON (data is a SearchPage; cursor loads the next page)")],
     ["GET /media/<base64url>", L("fbcdn 媒体代理（仅 *.fbcdn.net，透传 Range；非 JSON）", "fbcdn media proxy (only *.fbcdn.net, passes Range through; not JSON)")],
     ["GET /health", L("健康检查 JSON（不包含 Cookie 内容）", "Health check JSON (never includes cookie values)")],
     ["OPTIONS /api/*", L("CORS 预检；API 响应带 Access-Control-Allow-Origin: *", "CORS preflight; API responses carry Access-Control-Allow-Origin: *")],
@@ -208,6 +210,8 @@ export function renderDocsPage(options = {}) {
           ],
         },
       ],
+      feedbackId: "123456789012345",
+      commentsCursor: "c_4f1a2b3c4d5e6f708192a3b4",
       shared: null,
     },
   }, null, 2);
@@ -225,6 +229,8 @@ export function renderDocsPage(options = {}) {
     ["media", "Array<Media>", L("媒体：type 为 photo 或 video；photo 的 src 为图片代理地址；video 的 src 为 mp4 代理、poster 为封面；width/height/alt 可为空。", "Media: type is photo or video; photo src is a proxied image; video src is proxied mp4 and poster is the cover; width/height/alt may be null/empty.")],
     ["link", "object|null", L("外链预览：url、title、description、image（代理后的图片或 null）。", "Link preview: url, title, description, image (proxied image or null).")],
     ["comments", "Comment[]", L("评论列表，回复嵌套在 replies 中（一层）。", "Comments; replies are nested in replies (one level).")],
+    ["feedbackId", "string|null", L("评论反馈 ID（评论分页与展开定位使用）；无法定位时为 null。", "Feedback ID used to locate comments for pagination/expansion; null when unavailable.")],
+    ["commentsCursor", "string|null", L("下一批顶层评论的不透明 token（c_ 开头）；没有更多评论或未包含评论时为 null。", "Opaque token (starts with c_) for the next batch of top-level comments; null when there are no more comments or comments were not included.")],
     ["shared", "Post|null", L("转发/引用帖，结构同 Post，最多一层。", "Shared/quoted post with the same structure as Post, at most one level.")],
   ];
   const commentFields = [
@@ -247,6 +253,15 @@ export function renderDocsPage(options = {}) {
     codeBlock(
       "curl '" + base + "/api/post?url=https%3A%2F%2Fwww.facebook.com%2Fexample%2Fposts%2Fpfbid...'\n" +
       "curl '" + base + "/api/p/1AbCdEfGh'"
+    ) +
+    "<h3>" + L("评论分页（JSON）", "Comments pagination (JSON)") + "</h3>" +
+    paramsList([
+      { name: "cursor", desc: L("Post.commentsCursor 返回的 token（c_ 开头）；与 url 二选一。返回 data: { comments: Comment[], cursor: string|null }。", "Token (starts with c_) from Post.commentsCursor; use either cursor or url. Returns data: { comments: Comment[], cursor: string|null }.") },
+      { name: "url", desc: L("帖子链接（没有 token 时取首批评论）；与 cursor 二选一。", "Post URL (fetches the first batch when no token is available); use either url or cursor.") },
+    ], lang) +
+    codeBlock(
+      "curl '" + base + "/api/post/comments?url=https%3A%2F%2Fwww.facebook.com%2Fexample%2Fposts%2Fpfbid...'\n" +
+      "curl '" + base + "/api/post/comments?cursor=c_4f1a2b3c4d5e6f708192a3b4'"
     ) +
     "<h3>" + L("响应示例", "Response example") + "</h3>" +
     codeBlock(postSample) +
@@ -283,7 +298,8 @@ export function renderDocsPage(options = {}) {
     "    ],",
     '    "photos": [',
     '      { "id": "9876543210", "src": "/media/...", "width": 1080, "height": 1080 }',
-    "    ]",
+    "    ],",
+    '    "cursor": "c_4f1a2b3c4d5e6f708192a3b4"',
     "  }",
     "}",
   ].join("\n");
@@ -302,6 +318,7 @@ export function renderDocsPage(options = {}) {
     ["user.url", "string", L("Facebook 原始主页链接。", "Original Facebook profile URL.")],
     ["posts", "Post[]", L("时间线帖子，结构同帖子接口的 data。", "Timeline posts; each item matches the Post structure.")],
     ["photos", "Array<{id,src,width,height}>", L("相册图片（已代理），可为空数组。", "Album photos (proxied); may be empty.")],
+    ["cursor", "string|null", L("下一页时间线的不透明 token（c_ 开头 + 24 位十六进制）；没有更多帖子为 null。", "Opaque token (c_ plus 24 hex digits) for the next timeline page; null when there are no more posts.")],
   ];
   const profileHtml =
     '<p class="section-desc">' +
@@ -313,8 +330,13 @@ export function renderDocsPage(options = {}) {
     "<li>" + L("profile.php 主页：", "profile.php profiles: ") + codeHtml(L("id:<数字>", "id:<digits>")) + L("，例如 ", ", e.g. ") + codeHtml("id:61597466106311") + "</li>" +
     "<li>" + L("群组：", "Groups: ") + codeHtml("groups/<slug>") + L("，例如 ", ", e.g. ") + codeHtml("groups/genshinimpactofficial") + "</li>" +
     "</ul>" +
+    "<h3>" + L("参数", "Parameters") + "</h3>" +
+    paramsList([
+      { name: "cursor", desc: L("上一页 Profile.cursor 返回的 token（c_ 开头）；仅加载下一页时间线。HTML 页面还接受 fragment=1 只返回帖子卡片片段。", "Token (starts with c_) from the previous Profile.cursor; loads the next timeline page only. HTML pages also accept fragment=1 to return only post card fragments.") },
+    ], lang) +
     codeBlock(
       "curl '" + base + "/api/profile/Genshinimpact'\n" +
+      "curl '" + base + "/api/profile/Genshinimpact?cursor=c_4f1a2b3c4d5e6f708192a3b4'\n" +
       "curl '" + base + "/api/profile/id%3A61597466106311'\n" +
       "curl '" + base + "/api/profile/groups%2Fgenshinimpactofficial'"
     ) +
@@ -323,8 +345,8 @@ export function renderDocsPage(options = {}) {
     "<h3>" + L("Profile 字段", "Profile fields") + "</h3>" +
     fieldTable(lang, profileFields) +
     '<p class="docs-note">' +
-    L("示例中 posts 仅列出部分字段；实际每项都包含完整的 Post 字段。HTML 页面为 /u/<handle>。",
-      "The sample lists only some post fields; each real item contains the full Post structure. The HTML page is /u/<handle>.") +
+    escapeHtml(L("示例中 posts 仅列出部分字段；实际每项都包含完整的 Post 字段。HTML 页面为 /u/<handle>。",
+      "The sample lists only some post fields; each real item contains the full Post structure. The HTML page is /u/<handle>.")) +
     "</p>";
 
   /* ---------- 搜索 ---------- */
@@ -347,7 +369,7 @@ export function renderDocsPage(options = {}) {
     '        "subtitle": "游戏/玩具 · 1.2万位粉丝"',
     "      }",
     "    ],",
-    '    "cursor": null',
+    '    "cursor": "c_4f1a2b3c4d5e6f708192a3b4"',
     "  }",
     "}",
   ].join("\n");
@@ -356,7 +378,7 @@ export function renderDocsPage(options = {}) {
     ["tab", "string", L("当前分类：top / posts / people / pages / groups / videos。", "Active tab: top / posts / people / pages / groups / videos.")],
     ["posts", "Post[]", L("帖子或视频结果，结构同 Post。", "Post or video results; same structure as Post.")],
     ["profiles", "SearchProfile[]", L("用户、主页或群组结果。", "People, Page or Group results.")],
-    ["cursor", "string|null", L("下一页游标；无更多结果或后端不支持翻页时为 null。", "Cursor for the next page; null when there are no more results or pagination is unavailable.")],
+    ["cursor", "string|null", L("下一页的不透明 token（c_ 开头 + 24 位十六进制，原始游标由 Worker 在 Cache API 保存约 1 小时）；没有更多结果为 null。", "Opaque token for the next page (c_ plus 24 hex digits; the real cursor is stored by the Worker in Cache API for about one hour); null when there are no more results.")],
   ];
   const searchProfileFields = [
     ["id", "string", L("结果 ID。", "Result ID.")],
@@ -374,11 +396,11 @@ export function renderDocsPage(options = {}) {
     paramsList([
       { name: "q", required: true, desc: L("搜索关键词。", "Search keyword.") },
       { name: "tab", desc: L("top（默认）、posts、people、pages、groups、videos。", "top (default), posts, people, pages, groups, videos.") },
-      { name: "cursor", desc: L("上一页返回的 cursor；后端不支持翻页时忽略该参数，cursor 始终为 null。", "Cursor returned by the previous page; ignored when pagination is unavailable, in which case cursor is always null.") },
+      { name: "cursor", desc: L("上一页返回的 c_ 开头不透明 token，需与相同 q/tab 搭配；无效、过期或与查询不匹配返回 400 BAD_REQUEST。HTML 页面还支持 fragment=1 只返回结果卡片/人物条目片段。", "Opaque token (starts with c_) returned by the previous page; must match the same q/tab. Invalid, expired or mismatched tokens return 400 BAD_REQUEST. HTML pages also support fragment=1 to return only result card / people item fragments.") },
     ], lang) +
     codeBlock(
       "curl '" + base + "/api/search?q=%E5%8E%9F%E7%A5%9E&tab=top'\n" +
-      "curl '" + base + "/api/search?q=Genshin&tab=pages&cursor=..." + "'"
+      "curl '" + base + "/api/search?q=%E5%8E%9F%E7%A5%9E&tab=top&cursor=c_4f1a2b3c4d5e6f708192a3b4'"
     ) +
     "<h3>" + L("响应示例", "Response example") + "</h3>" +
     codeBlock(searchSample) +
@@ -398,10 +420,10 @@ export function renderDocsPage(options = {}) {
   const videoB64 = "aHR0cHM6Ly92aWRlby54eC5mYmNkbi5uZXQvdi90NDIuMTc5MC0yL3NhbXBsZS5tcDQ";
   const mediaHtml =
     '<p class="section-desc">' +
-    L(
+    escapeHtml(L(
       "所有图片、视频封面与视频流都经站内 /media/<base64url> 代理，浏览器不会直接访问 Facebook CDN。base64url 为原始 https 地址的 URL-safe Base64 编码（去掉末尾 =）。",
       "All images, video posters and video streams are proxied via /media/<base64url>; the browser never talks to Facebook CDN directly. base64url is the URL-safe Base64 (padding removed) of the original https URL."
-    ) +
+    )) +
     "</p>" +
     "<h3>" + L("示例", "Examples") + "</h3>" +
     codeBlock(
@@ -421,7 +443,7 @@ export function renderDocsPage(options = {}) {
 
   /* ---------- 错误码 ---------- */
   const errorRows = [
-    ["400", "BAD_REQUEST", L("参数缺失或无效（非 Facebook 链接、无效 handle、不在白名单的媒体地址等）。", "Missing or invalid parameter (non-Facebook link, invalid handle, non-whitelisted media URL, etc.).")],
+    ["400", "BAD_REQUEST", L("参数缺失或无效（非 Facebook 链接、无效 handle、不在白名单的媒体地址、无效/过期或与查询不匹配的翻页 token 等）。", "Missing or invalid parameter (non-Facebook link, invalid handle, non-whitelisted media URL, invalid/expired or mismatched pagination token, etc.).")],
     ["401", "AUTH_REQUIRED", L("FB_COOKIE 缺失或已失效（authRequired 为 true）。配置后重试。", "FB_COOKIE is missing or expired (authRequired is true). Configure it and retry.")],
     ["404", "NOT_FOUND", L("帖子、主页或分享短码不存在、不可见或无法解析。", "Post, profile or share code does not exist, is not visible, or could not be parsed.")],
     ["405", "METHOD_NOT_ALLOWED", L("该路径不支持此 HTTP 方法（页面与 /api 仅支持 GET，/api 额外支持 OPTIONS）。", "HTTP method not supported (pages and /api use GET; /api also allows OPTIONS).")],
@@ -485,6 +507,55 @@ export function renderDocsPage(options = {}) {
     "<li>" + L("所有上游请求使用 FB_COOKIE，可通过 UPSTREAM_RELAY 与 FB_USER_AGENT 调整出口；这些值不会出现在响应中。", "Upstream requests use FB_COOKIE and can be tuned with UPSTREAM_RELAY and FB_USER_AGENT; none of these values appear in responses.") + "</li>" +
     "</ul>";
 
+  /* ---------- 翻页（Pagination） ---------- */
+  const paginationHtml =
+    '<p class="section-desc">' +
+    escapeHtml(L(
+      "搜索、主页时间线与顶层评论采用不透明游标分页：完整页面、JSON 与 HTML 片段响应都会给出以 c_ 开头、后接 24 位十六进制的 token（即 cursor）。真实的 Facebook 游标保存在 Worker 的 Cache API 中（约 1 小时，按数据中心隔离），Worker 同时校验 token 与本次查询条件（q/tab、handle 或帖子地址）是否匹配。",
+      "Search, profile timelines and top-level comments use opaque cursor pagination: full pages, JSON responses and HTML fragments all return a token (cursor) starting with c_ followed by 24 hex digits. The real Facebook cursor is stored in the Worker's Cache API (about one hour, isolated per data center), and the Worker verifies that the token matches the query (q/tab, handle or post URL)."
+    )) +
+    "</p>" +
+    "<h3>" + L("支持范围", "Supported") + "</h3>" +
+    '<ul class="docs-params">' +
+    "<li>" + escapeHtml(L("搜索页全部 6 个 tab：top / posts / people / pages / groups / videos。", "All 6 search tabs: top / posts / people / pages / groups / videos.")) + "</li>" +
+    "<li>" + escapeHtml(L("用户与公共主页（Page）的时间线。", "Timelines of users and public Pages.")) + "</li>" +
+    "<li>" + escapeHtml(L("顶层评论（帖子页“加载更多评论”、/post/comments 与 /api/post/comments）。", "Top-level comments (the post page's “Load more comments”, /post/comments and /api/post/comments).")) + "</li>" +
+    "</ul>" +
+    "<h3>" + L("限制", "Limitations") + "</h3>" +
+    '<ul class="docs-params">' +
+    "<li>" + escapeHtml(L("只能按顺序加载下一页，不能跳到指定页或回退；需要从头开始请重新加载列表首页。", "Only the next page can be loaded in order; jumping to a specific page or going back is not supported. Reload the first page to start over.")) + "</li>" +
+    "<li>" + escapeHtml(L("群组（Group）主页的时间线暂不支持翻页。", "Group profiles' timelines do not support pagination yet.")) + "</li>" +
+    "<li>" + escapeHtml(L("评论回复（replies）的展开与翻页暂不支持。", "Expanding or paginating comment replies is not supported yet.")) + "</li>" +
+    "<li>" + escapeHtml(L("翻页由 Worker 直接向 Facebook 发起 GraphQL 请求，不经过 UPSTREAM_RELAY。", "Pagination sends GraphQL requests directly to Facebook and does not go through UPSTREAM_RELAY.")) + "</li>" +
+    "<li>" + escapeHtml(L("token 约 1 小时后过期；过期、无效或与查询不匹配时返回 400 BAD_REQUEST，需要重新加载列表获取新 token。", "Tokens expire after about one hour; expired, invalid or mismatched tokens return 400 BAD_REQUEST, so reload the list to obtain a fresh token.")) + "</li>" +
+    "</ul>" +
+    "<h3>" + L("cursor 字段与响应头", "Cursor fields & headers") + "</h3>" +
+    '<ul class="docs-params">' +
+    "<li>" + escapeHtml(L("JSON 初始响应中：SearchPage.cursor、Profile.cursor、Post.commentsCursor 为 token 或 null（null 表示没有更多）。", "In initial JSON responses, SearchPage.cursor, Profile.cursor and Post.commentsCursor are tokens or null (null means no more).")) + "</li>" +
+    "<li>" + escapeHtml(L("JSON 评论分页响应 /api/post/comments 的 data 为 { comments, cursor }，其中 cursor 同样是 token 或 null。", "The /api/post/comments JSON pagination response has data = { comments, cursor }, where cursor is also a token or null.")) + "</li>" +
+    "<li>" + escapeHtml(L("HTML 片段响应（fragment=1）通过响应头 X-FB-Next-Cursor 返回下一个 token；空串表示没有更多。", "HTML fragment responses (fragment=1) return the next token in the X-FB-Next-Cursor response header; an empty string means no more.")) + "</li>" +
+    "</ul>" +
+    "<h3>" + L("JSON 翻页示例", "JSON pagination example") + "</h3>" +
+    codeBlock(
+      "# " + L("1) 首次请求，取 data.cursor", "1) First request: read data.cursor") + "\n" +
+      "curl '" + base + "/api/search?q=%E5%8E%9F%E7%A5%9E&tab=top'\n" +
+      '# => { "ok": true, "data": { "query": "原神", "tab": "top", "posts": [...], "profiles": [...], "cursor": "c_4f1a2b3c4d5e6f708192a3b4" } }\n\n' +
+      "# " + L("2) 带上 cursor 获取下一批（q/tab 保持一致），响应含下一批数据与新的 cursor", "2) Pass cursor to fetch the next batch (keep q/tab unchanged); the response carries the next batch and a new cursor") + "\n" +
+      "curl '" + base + "/api/search?q=%E5%8E%9F%E7%A5%9E&tab=top&cursor=c_4f1a2b3c4d5e6f708192a3b4'\n" +
+      '# => { "ok": true, "data": { "query": "原神", "tab": "top", "posts": [...], "profiles": [...], "cursor": "c_9a8b7c6d5e4f30211203f4a5" } }\n\n' +
+      "# " + L("3) 没有更多时 cursor 为 null；token 过期或无效返回 400 BAD_REQUEST", "3) cursor is null when there is no more; expired or invalid tokens return 400 BAD_REQUEST")
+    ) +
+    "<h3>" + L("HTML 渐进增强与回退", "HTML progressive enhancement & fallback") + "</h3>" +
+    '<ul class="docs-params">' +
+    "<li>" + escapeHtml(L("搜索页的加载更多链接形如 /search?q=<q>&tab=<tab>&cursor=<token>，主页时间线为 /u/<handle>?cursor=<token>；无 JS 时直接打开下一页完整页面。", "The search load-more link is /search?q=<q>&tab=<tab>&cursor=<token> and profile timelines use /u/<handle>?cursor=<token>; without JavaScript these open the full next page.")) + "</li>" +
+    "<li>" + escapeHtml(L("页面内联 JS 会在同一 URL 后追加 &fragment=1 并 fetch：搜索返回结果卡片/人物条目片段，主页返回帖子卡片片段；评论按钮请求 /post/comments?cursor=<token>&fragment=1。", "Inline page JavaScript appends &fragment=1 to the same URL and fetches it: search returns result card / people item fragments, profiles return post card fragments, and the comments button requests /post/comments?cursor=<token>&fragment=1.")) + "</li>" +
+    "<li>" + escapeHtml(L("片段会被追加到现有列表末尾；页面根据 X-FB-Next-Cursor 更新下一次请求的 cursor，若为空则隐藏加载更多区域。失败时保留按钮/链接并显示重试提示。", "Fragments are appended to the end of the existing list; the page updates the cursor for the next request from X-FB-Next-Cursor, or hides the load-more area when it is empty. On failure the button/link stays available with a retry message.")) + "</li>" +
+    "<li>" + escapeHtml(L("/post?url=<fb>&comments_after=<token>&fragment=1 同样返回评论条目片段（fragment=1 时不返回完整页面）。", "/post?url=<fb>&comments_after=<token>&fragment=1 also returns comment item fragments (fragment=1 never returns a full page).")) + "</li>" +
+    "</ul>" +
+    '<p class="docs-note">' +
+    escapeHtml(L("fragment=1 只返回列表/评论 HTML 片段，不包含 <html>/<head>/<body> 等页面框架；请由页面内联 JS 或 XHR/fetch 使用。无 JS 回退请使用不带 fragment 的完整页面链接。", "fragment=1 returns only list/comment HTML fragments without the <html>/<head>/<body> page frame; use it from the page's inline JavaScript or XHR/fetch. For the no-JavaScript fallback use the full-page link without fragment.")) +
+    "</p>";
+
   const body =
     '<div class="page-top"><a class="back-link" href="/">' + icon("arrowLeft") + escapeHtml(t(lang, "nav.home")) + "</a></div>" +
     '<div class="card card--pad">' +
@@ -501,6 +572,7 @@ export function renderDocsPage(options = {}) {
     section(L("帖子 / Posts", "Posts"), postHtml) +
     section(L("主页 / Profiles", "Profiles"), profileHtml) +
     section(L("搜索 / Search", "Search"), searchHtml) +
+    section(L("翻页（Pagination）", "Pagination"), paginationHtml) +
     section(L("媒体 / Media", "Media"), mediaHtml) +
     section(L("错误响应", "Errors"), errorsHtml) +
     section(L("设置、缓存与限制", "Settings, caching & limits"), settingsHtml);

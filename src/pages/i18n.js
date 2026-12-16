@@ -34,6 +34,8 @@ const MESSAGES = {
   // 通用
   "common.unknownUser": ["Facebook 用户", "Facebook user"],
   "common.loadMore": ["加载更多", "Load more"],
+  "common.loading": ["加载中…", "Loading…"],
+  "common.loadFailed": ["加载失败，请重试", "Failed to load. Please try again."],
   "common.expand": ["展开全文", "Show more"],
   "common.collapse": ["收起", "Show less"],
   "common.back": ["返回", "Back"],
@@ -111,6 +113,7 @@ const MESSAGES = {
   "post.commentsSummary": ["共 {count} 条评论", "{count} comments"],
   "post.commentsEmptyTitle": ["没有评论", "No comments"],
   "post.commentsEmptyText": ["该帖子暂时没有可显示的评论。", "There are no comments to show for this post."],
+  "post.commentsMore": ["加载更多评论", "Load more comments"],
   "post.sharedHeading": ["引用的帖子", "Shared post"],
   "post.sharedLabel": ["转发内容", "Shared post"],
   "post.mediaPhotoAlt": ["图片 {index}", "Photo {index}"],
