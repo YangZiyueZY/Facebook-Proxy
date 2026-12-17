@@ -128,7 +128,9 @@ k = W().cal("".concat(g).concat(h).concat(m).concat(C));
   - 切换目标语言为 English 后主帖重新翻译为英文，`localStorage.fbp_translate_to` 更新为 `en`。
 - **合成测试**：`test/translate.test.mjs` 8 例（MD5/签名、默认语言、页面 Cookie+签名请求、分块、缓存、会话 s10 刷新、same）；`test/fbproxy.test.mjs` 翻译端点 2 例；UI 静态/浏览器 mock 测试由页面层验证。
 - **部署**：Worker Version `c3011aa5-c86c-40ae-938b-4c32ce639b16`（2026-12-17 03:00 左右）。
-- **注意**：验证期间 Facebook 的 `FB_COOKIE` 再次失效（`/api/search` 返回 401），但翻译接口不需要 Facebook Cookie；帖子页完整线上验证需要更新 Cookie 后再做。
+- **生产 UI（无头 Chromium 访问 workers.dev 真实帖子页）**：默认目标 `zh-CHS` 下，主帖越南语自动翻译为简体中文；点击首条评论“翻译”按钮显示中文译文；无 JS 报错；目标语言下拉框正确渲染 8 个选项，默认选中 `zh-CHS`。
+- **更新有效 FB Cookie 后复测**：`VERIFY_BASE=https://facebook-proxy.anxueshan2022.workers.dev npm run verify:live` 全部 PASS（health、翻译 POST 默认 zh-CHS、搜索第 2 页 + 片段、主页第 2 页、评论第 2 页 + 片段）。
+- **Cookie 说明**：翻译接口与页面翻译 UI 不依赖 Facebook Cookie；帖子页本身的抓取/搜索/翻页仍需要有效的 `FB_COOKIE`，失效时需更新 secret。
 
 ## 7. 安全与合规
 
